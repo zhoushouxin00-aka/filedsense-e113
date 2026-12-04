@@ -12,6 +12,7 @@ phase=$1
 
 export FIELDSENSE_E113_REFERENCE_ROOT=${FIELDSENSE_E113_REFERENCE_ROOT:-"$workspace/fieldsense-balance-20261202/long-balance/runs"}
 export FIELDSENSE_TRACE_RANK=0
+unset FIELDSENSE_E113_KERNEL_MODE FIELDSENSE_E113_PEAK_WINDOW
 
 if [[ $phase == nc ]]; then
     trial=trial-016-nc8-expanded-slot

@@ -28,6 +28,8 @@ case "$phase" in
         trial=trial-017-c8-whole-w1-history
         if [[ "$variant" == recommended ]]; then
             variant=layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm
+        elif [[ "$variant" == recommended-gc ]]; then
+            variant=layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm-gc-freeze-gc-trace
         fi
         ;;
     *) exit 2 ;;
@@ -48,6 +50,9 @@ export LONG_BALANCE_LOADER="$long/plans"
 export E113_OTHER_EXPERIMENT="$variant"
 export FIELDSENSE_NSYS=${FIELDSENSE_NSYS:-nsys}
 export PYTORCH_KERNEL_CACHE_PATH=${PYTORCH_KERNEL_CACHE_PATH:-/tmp/fieldsense-e113-scaling-cache-$(id -u)}
+if [[ -n ${FIELDSENSE_E113_KERNEL_MODE:-} ]]; then
+    export TRITON_CACHE_DIR=${TRITON_CACHE_DIR:-"${TMPDIR:-/tmp}/e113-triton-$(id -u)"}
+fi
 export PYTHONUNBUFFERED=1
 if [[ -n "$audit_state_steps" ]]; then
     export E113_OTHER_AUDIT_STATE_STEPS="$audit_state_steps"
@@ -65,7 +70,7 @@ args=(--phase "$phase" --gpus 8 --precision fp32 --warmup "$warmup" --steps "$st
 if [[ "$phase" == c ]]; then
     parent=${FIELDSENSE_E113_C_PARENT:-"$(dirname -- "$project")/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt"}
     args+=(--c-parent "$parent" --microbatch-size 32)
-    if [[ "$requested_variant" == recommended ]]; then
+    if [[ "$requested_variant" == recommended || "$requested_variant" == recommended-gc ]]; then
         args+=(--c-parent-sha256 0b98085c71c2c08e47a725ba690aa3ac5f6a1132a679581fc8f7aa40d8e0d615)
     fi
 fi

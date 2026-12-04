@@ -20,6 +20,7 @@ def use_calling_thread_for_autograd(trainer_module):
 
 def install(trainer_module):
     experiment = os.environ.get("E113_OTHER_EXPERIMENT", "stock")
+    modes = set(os.environ.get("FIELDSENSE_E113_KERNEL_MODE", "").split("+"))
     experiment = experiment.removesuffix("-local-nccl-logs")
     gc_trace = experiment.endswith("-gc-trace")
     experiment = experiment.removesuffix("-gc-trace")
@@ -195,7 +196,12 @@ def install(trainer_module):
                       "layout-norm-metric-parallel-buckets-update-stream-single-metric"}:
         from parallel_pointwise import install as parallel_pointwise
 
-        parallel_pointwise(streams=compute_lanes)
+        edge_override = None
+        if "edge-ffn-residual-nc" in modes:
+            from orb_models.forcefield.kernels.edge_ffn_residual.ops import edge_operation
+
+            edge_override = edge_operation()
+        parallel_pointwise(streams=compute_lanes, edge_override=edge_override)
     if experiment == "layout-norm-metric-parallel-heads":
         from parallel_conservative_heads import install as parallel_heads
 
@@ -205,8 +211,17 @@ def install(trainer_module):
 
         architecture = "direct" if experiment.startswith("typed-norm-") else "conservative"
         full_bucket = "balanced" if "-buckets-balanced-" in experiment else None
+        pack_inputs = None
+        if "pack" in modes:
+            from orb_models.forcefield.kernels.bucket_pack import configure_bucket_pack
+
+            pack_inputs = configure_bucket_pack(trainer_module, collect=False)
         parallel_buckets(trainer_module, architecture=architecture, full_bucket=full_bucket,
-                         lease_outputs=lease_bucket_outputs, streams=compute_lanes)
+                         lease_outputs=lease_bucket_outputs, streams=compute_lanes,
+                         pack_inputs=pack_inputs, edge_readout="edge-readout" in modes,
+                         joint_input_pack="joint-input-pack" in modes,
+                         c_input_adjoint="c-input-adjoint" in modes,
+                         final_center="final-center-nc" in modes)
     if "-update-stream" in experiment:
         from parameter_update_stream import install as parameter_update_stream
 

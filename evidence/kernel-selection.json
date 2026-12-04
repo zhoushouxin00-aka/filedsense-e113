@@ -1,0 +1,2119 @@
+{
+  "schema_version": 1,
+  "origin": "<workspace>/fieldsense-balance-20261202",
+  "origin_notes": "Original experiments. Selected source fields and source hashes are provided for traceability. Large inputs, checkpoints and traces remain in the origin archive. Arrays in later_combinations are ordered [control, candidate].",
+  "report": {
+    "path": "docs/kernel-optimization-40.md",
+    "sha256": "34d8cff434398039db21861465c5f8ccad45611f3ff17b4377816aa10ca31224"
+  },
+  "scope": {
+    "parameter_count": 129664253,
+    "precision": "strict-fp32",
+    "gpu_count": 8,
+    "capture_backend": "cupti",
+    "wall_window_statistic": "arithmetic mean of all optimizer steps in the inclusive window",
+    "paired_median_sign": "candidate minus control, negative favors candidate",
+    "memory_statistic": "rank-maximum bytes across inclusive optimizer steps 26\u201345",
+    "main_steps": [
+      26,
+      45
+    ],
+    "holdout_steps": [
+      66,
+      85
+    ],
+    "frozen_source_sha256": "5a63d44d471861d14595a61f14ded3321691e2b62dc56a72b214bf327affa249"
+  },
+  "nc": {
+    "microbatch_size_per_rank": 128,
+    "gradient_accumulation_steps": 1,
+    "sample_plan": "long-balance/strategies/trial-016-nc8-expanded-slot/plan-8-nc.json",
+    "selected": [
+      "R131 candidate",
+      "R146 control"
+    ],
+    "pairs": {
+      "R115": {
+        "source": {
+          "path": "other-optimization/captures/nc-kernel-r115-edge-gate-bias-exact/comparison.json",
+          "sha256": "94f98c285d53137e34ffdfc1ffa52c6ce979df9f89d2e009c7483a22eec16e04"
+        },
+        "run_order": "candidate-first",
+        "logical_model_flops": 2235848116392554,
+        "flop_reference": "other-optimization/captures/nc-kernel-flops-layers-r1/mfu-baseline.json",
+        "distributed_fp32_peak_flops_per_second": 520000000000000,
+        "control": {
+          "manifest": {
+            "path": "other-optimization/captures/nc-kernel-r115-edge-gate-bias-exact-control/capture.json",
+            "sha256": "a4b3b31534b942bd8eabb66d9bdaf0dc58d351477ab0e32cb24086bd674c7963"
+          },
+          "host": "8gpu-host-b",
+          "runtime": "typed-norm-parallel-buckets",
+          "kernel_modes": [
+            "gate",
+            "neighborhood",
+            "pack",
+            "ragged-nc-ghost-small",
+            "edge-readout",
+            "joint-input-pack",
+            "qkv-unbind-nc",
+            "reverse-pair-nc",
+            "final-edge-tail",
+            "final-center-nc",
+            "edge-ffn-residual-nc",
+            "reverse-pair-forward-nc",
+            "reverse-affine-large-nc",
+            "reverse-pair-raw-nc"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "candidate": {
+          "manifest": {
+            "path": "other-optimization/captures/nc-kernel-r115-edge-gate-bias-exact/capture.json",
+            "sha256": "3cb5e52c2d591142e52d611c4d77e448bed66bec5115a056ae4d2c1d8aec05a7"
+          },
+          "host": "8gpu-host-b",
+          "runtime": "typed-norm-parallel-buckets",
+          "kernel_modes": [
+            "gate",
+            "neighborhood",
+            "pack",
+            "ragged-nc-ghost-small",
+            "edge-readout",
+            "joint-input-pack",
+            "qkv-unbind-nc",
+            "reverse-pair-nc",
+            "final-edge-tail",
+            "final-center-nc",
+            "edge-ffn-residual-nc",
+            "reverse-pair-forward-nc",
+            "reverse-affine-large-nc",
+            "reverse-pair-raw-nc",
+            "edge-gate-bias-exact-nc"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "windows": {
+          "main": {
+            "steps": [
+              26,
+              45
+            ],
+            "control": {
+              "wall_ms": 597.73036915,
+              "compute_ms": 559.7398878500001,
+              "compute_share_pct": 93.64421095852565,
+              "exposed_nccl_ms": 5.49778005,
+              "other_ms": 32.49270124999994,
+              "goal_wall_gap_ms_if_compute_fixed": 8.530487202631434,
+              "median_wall_ms": 595.082475,
+              "model_mfu_pct": 35.96695214143049,
+              "peak_allocated_bytes": 47277889024,
+              "peak_reserved_bytes": 57292095488
+            },
+            "candidate": {
+              "wall_ms": 606.22998965,
+              "compute_ms": 553.2131363999999,
+              "compute_share_pct": 91.25466338598513,
+              "exposed_nccl_ms": 4.8358690000000015,
+              "other_ms": 48.18098425000005,
+              "goal_wall_gap_ms_if_compute_fixed": 23.90037238684215,
+              "median_wall_ms": 587.6517980000001,
+              "model_mfu_pct": 35.46267909495796,
+              "peak_allocated_bytes": 47277889024,
+              "peak_reserved_bytes": 57271123968
+            },
+            "median_delta_ms": -7.896909500000049,
+            "faster_steps": 18,
+            "speedup": 0.9859795446528352
+          },
+          "holdout": {
+            "steps": [
+              66,
+              85
+            ],
+            "control": {
+              "wall_ms": 608.8752958,
+              "compute_ms": 563.02455085,
+              "compute_share_pct": 92.46960005336447,
+              "exposed_nccl_ms": 13.354473899999999,
+              "other_ms": 32.49627105000003,
+              "goal_wall_gap_ms_if_compute_fixed": 16.21787385263167,
+              "median_wall_ms": 607.0672
+            },
+            "candidate": {
+              "wall_ms": 594.4611082499999,
+              "compute_ms": 555.5296954,
+              "compute_share_pct": 93.45097394771412,
+              "exposed_nccl_ms": 11.412583149999998,
+              "other_ms": 27.518829699999905,
+              "goal_wall_gap_ms_if_compute_fixed": 9.693007828947202,
+              "median_wall_ms": 590.0362675
+            },
+            "median_delta_ms": -8.353654000000006,
+            "faster_steps": 20,
+            "speedup": 1.0242474862526048
+          }
+        }
+      },
+      "R122": {
+        "source": {
+          "path": "other-optimization/captures/nc-kernel-r122-edge-gate-bias-repeat/comparison.json",
+          "sha256": "3d8c7fe74cd4c239d7b73f91feb9c077a7b55ecc7f70ad28fc7bb278a8870db3"
+        },
+        "run_order": "control-first",
+        "logical_model_flops": 2235848116392554,
+        "flop_reference": "other-optimization/captures/nc-kernel-flops-layers-r1/mfu-baseline.json",
+        "distributed_fp32_peak_flops_per_second": 520000000000000,
+        "control": {
+          "manifest": {
+            "path": "other-optimization/captures/nc-kernel-r122-edge-gate-bias-repeat-control/capture.json",
+            "sha256": "a4b3b31534b942bd8eabb66d9bdaf0dc58d351477ab0e32cb24086bd674c7963"
+          },
+          "host": "8gpu-host-b",
+          "runtime": "typed-norm-parallel-buckets",
+          "kernel_modes": [
+            "gate",
+            "neighborhood",
+            "pack",
+            "ragged-nc-ghost-small",
+            "edge-readout",
+            "joint-input-pack",
+            "qkv-unbind-nc",
+            "reverse-pair-nc",
+            "final-edge-tail",
+            "final-center-nc",
+            "edge-ffn-residual-nc",
+            "reverse-pair-forward-nc",
+            "reverse-affine-large-nc",
+            "reverse-pair-raw-nc"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "candidate": {
+          "manifest": {
+            "path": "other-optimization/captures/nc-kernel-r122-edge-gate-bias-repeat/capture.json",
+            "sha256": "3cb5e52c2d591142e52d611c4d77e448bed66bec5115a056ae4d2c1d8aec05a7"
+          },
+          "host": "8gpu-host-b",
+          "runtime": "typed-norm-parallel-buckets",
+          "kernel_modes": [
+            "gate",
+            "neighborhood",
+            "pack",
+            "ragged-nc-ghost-small",
+            "edge-readout",
+            "joint-input-pack",
+            "qkv-unbind-nc",
+            "reverse-pair-nc",
+            "final-edge-tail",
+            "final-center-nc",
+            "edge-ffn-residual-nc",
+            "reverse-pair-forward-nc",
+            "reverse-affine-large-nc",
+            "reverse-pair-raw-nc",
+            "edge-gate-bias-exact-nc"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "windows": {
+          "main": {
+            "steps": [
+              26,
+              45
+            ],
+            "control": {
+              "wall_ms": 592.9966169,
+              "compute_ms": 558.2878231,
+              "compute_share_pct": 94.14688164977285,
+              "exposed_nccl_ms": 4.278224749999997,
+              "other_ms": 30.430569050000084,
+              "goal_wall_gap_ms_if_compute_fixed": 5.325224163157941,
+              "median_wall_ms": 589.1644590000001,
+              "model_mfu_pct": 36.25406784457767,
+              "peak_allocated_bytes": 47277889024,
+              "peak_reserved_bytes": 57292095488
+            },
+            "candidate": {
+              "wall_ms": 592.2163922,
+              "compute_ms": 555.5154338,
+              "compute_share_pct": 93.80277903763164,
+              "exposed_nccl_ms": 4.774381950000001,
+              "other_ms": 31.92657644999999,
+              "goal_wall_gap_ms_if_compute_fixed": 7.463303989473729,
+              "median_wall_ms": 587.340175,
+              "model_mfu_pct": 36.30183133032438,
+              "peak_allocated_bytes": 47277889024,
+              "peak_reserved_bytes": 57292095488
+            },
+            "median_delta_ms": -1.1176739999999654,
+            "faster_steps": 14,
+            "speedup": 1.0013174655586645
+          },
+          "holdout": {
+            "steps": [
+              66,
+              85
+            ],
+            "control": {
+              "wall_ms": 600.0513798,
+              "compute_ms": 560.6079353,
+              "compute_share_pct": 93.42665547854475,
+              "exposed_nccl_ms": 10.658499100000002,
+              "other_ms": 28.78494539999994,
+              "goal_wall_gap_ms_if_compute_fixed": 9.93776369473676,
+              "median_wall_ms": 596.0389315
+            },
+            "candidate": {
+              "wall_ms": 599.83774275,
+              "compute_ms": 558.5359478500001,
+              "compute_share_pct": 93.11450548099079,
+              "exposed_nccl_ms": 10.984987,
+              "other_ms": 30.31680789999989,
+              "goal_wall_gap_ms_if_compute_fixed": 11.90516606578933,
+              "median_wall_ms": 595.2906479999999
+            },
+            "median_delta_ms": -0.6556475000000432,
+            "faster_steps": 14,
+            "speedup": 1.0003561580653804
+          }
+        }
+      },
+      "R131": {
+        "source": {
+          "path": "other-optimization/captures/nc-kernel-r131-edge-gate-bias-third/comparison.json",
+          "sha256": "3287404533ac3521beaae778d7a7d2f9d06aa8c727f2e47f95837bb868747bfa"
+        },
+        "run_order": "candidate-first",
+        "logical_model_flops": 2235848116392554,
+        "flop_reference": "other-optimization/captures/nc-kernel-flops-layers-r1/mfu-baseline.json",
+        "distributed_fp32_peak_flops_per_second": 520000000000000,
+        "control": {
+          "manifest": {
+            "path": "other-optimization/captures/nc-kernel-r131-edge-gate-bias-third-control/capture.json",
+            "sha256": "a4b3b31534b942bd8eabb66d9bdaf0dc58d351477ab0e32cb24086bd674c7963"
+          },
+          "host": "8gpu-host-b",
+          "runtime": "typed-norm-parallel-buckets",
+          "kernel_modes": [
+            "gate",
+            "neighborhood",
+            "pack",
+            "ragged-nc-ghost-small",
+            "edge-readout",
+            "joint-input-pack",
+            "qkv-unbind-nc",
+            "reverse-pair-nc",
+            "final-edge-tail",
+            "final-center-nc",
+            "edge-ffn-residual-nc",
+            "reverse-pair-forward-nc",
+            "reverse-affine-large-nc",
+            "reverse-pair-raw-nc"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "candidate": {
+          "manifest": {
+            "path": "other-optimization/captures/nc-kernel-r131-edge-gate-bias-third/capture.json",
+            "sha256": "3cb5e52c2d591142e52d611c4d77e448bed66bec5115a056ae4d2c1d8aec05a7"
+          },
+          "host": "8gpu-host-b",
+          "runtime": "typed-norm-parallel-buckets",
+          "kernel_modes": [
+            "gate",
+            "neighborhood",
+            "pack",
+            "ragged-nc-ghost-small",
+            "edge-readout",
+            "joint-input-pack",
+            "qkv-unbind-nc",
+            "reverse-pair-nc",
+            "final-edge-tail",
+            "final-center-nc",
+            "edge-ffn-residual-nc",
+            "reverse-pair-forward-nc",
+            "reverse-affine-large-nc",
+            "reverse-pair-raw-nc",
+            "edge-gate-bias-exact-nc"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "windows": {
+          "main": {
+            "steps": [
+              26,
+              45
+            ],
+            "control": {
+              "wall_ms": 594.87035595,
+              "compute_ms": 559.899362,
+              "compute_share_pct": 94.1212411073751,
+              "exposed_nccl_ms": 6.139554950000001,
+              "other_ms": 28.83143899999998,
+              "goal_wall_gap_ms_if_compute_fixed": 5.502606476315805,
+              "median_wall_ms": 590.5609115,
+              "model_mfu_pct": 36.13987378201886,
+              "peak_allocated_bytes": 47277889024,
+              "peak_reserved_bytes": 57334038528
+            },
+            "candidate": {
+              "wall_ms": 589.59580715,
+              "compute_ms": 553.45596625,
+              "compute_share_pct": 93.87040401886615,
+              "exposed_nccl_ms": 3.995793400000001,
+              "other_ms": 32.14404750000008,
+              "goal_wall_gap_ms_if_compute_fixed": 7.010579518421082,
+              "median_wall_ms": 585.3361995,
+              "model_mfu_pct": 36.46318260745052,
+              "peak_allocated_bytes": 47277889024,
+              "peak_reserved_bytes": 57208209408
+            },
+            "median_delta_ms": -5.018737500000043,
+            "faster_steps": 20,
+            "speedup": 1.0089460419087717
+          },
+          "holdout": {
+            "steps": [
+              66,
+              85
+            ],
+            "control": {
+              "wall_ms": 909.6370901,
+              "compute_ms": 562.3443744,
+              "compute_share_pct": 61.82073933882569,
+              "exposed_nccl_ms": 12.089043300000002,
+              "other_ms": 335.2036724,
+              "goal_wall_gap_ms_if_compute_fixed": 317.69564336315796,
+              "median_wall_ms": 599.4321575
+            },
+            "candidate": {
+              "wall_ms": 595.92935725,
+              "compute_ms": 555.7548398,
+              "compute_share_pct": 93.25851009666802,
+              "exposed_nccl_ms": 10.0170685,
+              "other_ms": 30.15744894999994,
+              "goal_wall_gap_ms_if_compute_fixed": 10.924262723684137,
+              "median_wall_ms": 592.5935185
+            },
+            "median_delta_ms": -7.485712500000034,
+            "faster_steps": 20,
+            "speedup": 1.5264176517459194
+          }
+        }
+      },
+      "R146": {
+        "source": {
+          "path": "other-optimization/captures/nc-kernel-r146-reverse-silu-bias-owned/comparison.json",
+          "sha256": "90a1927086a4b2f3b77e7be8f497217384163121342dc9281dde7c2942166ed4"
+        },
+        "run_order": "control-first",
+        "logical_model_flops": 2235848116392554,
+        "flop_reference": "other-optimization/captures/nc-kernel-flops-layers-r1/mfu-baseline.json",
+        "distributed_fp32_peak_flops_per_second": 520000000000000,
+        "control": {
+          "manifest": {
+            "path": "other-optimization/captures/nc-kernel-r146-reverse-silu-bias-owned-control/capture.json",
+            "sha256": "3cb5e52c2d591142e52d611c4d77e448bed66bec5115a056ae4d2c1d8aec05a7"
+          },
+          "host": "8gpu-host-b",
+          "runtime": "typed-norm-parallel-buckets",
+          "kernel_modes": [
+            "gate",
+            "neighborhood",
+            "pack",
+            "ragged-nc-ghost-small",
+            "edge-readout",
+            "joint-input-pack",
+            "qkv-unbind-nc",
+            "reverse-pair-nc",
+            "final-edge-tail",
+            "final-center-nc",
+            "edge-ffn-residual-nc",
+            "reverse-pair-forward-nc",
+            "reverse-affine-large-nc",
+            "reverse-pair-raw-nc",
+            "edge-gate-bias-exact-nc"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "candidate": {
+          "manifest": {
+            "path": "other-optimization/captures/nc-kernel-r146-reverse-silu-bias-owned/capture.json",
+            "sha256": "f4d6b2b2a70055428560442647a881671864be50eafa8e7098c7d211285c5469"
+          },
+          "host": "8gpu-host-b",
+          "runtime": "typed-norm-parallel-buckets",
+          "kernel_modes": [
+            "gate",
+            "neighborhood",
+            "pack",
+            "ragged-nc-ghost-small",
+            "edge-readout",
+            "joint-input-pack",
+            "qkv-unbind-nc",
+            "reverse-pair-nc",
+            "final-edge-tail",
+            "final-center-nc",
+            "edge-ffn-residual-nc",
+            "reverse-pair-forward-nc",
+            "reverse-affine-large-nc",
+            "reverse-pair-raw-nc",
+            "edge-gate-bias-exact-nc",
+            "reverse-silu-bias-owned-nc"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "windows": {
+          "main": {
+            "steps": [
+              26,
+              45
+            ],
+            "control": {
+              "wall_ms": 587.9450011,
+              "compute_ms": 553.50074425,
+              "compute_share_pct": 94.1415852187607,
+              "exposed_nccl_ms": 4.181529900000001,
+              "other_ms": 30.262726949999987,
+              "goal_wall_gap_ms_if_compute_fixed": 5.312638731579,
+              "median_wall_ms": 583.8582495,
+              "model_mfu_pct": 36.56556232381518,
+              "peak_allocated_bytes": 47277889024,
+              "peak_reserved_bytes": 57292095488
+            },
+            "candidate": {
+              "wall_ms": 598.8536304500001,
+              "compute_ms": 553.2959347,
+              "compute_share_pct": 92.39251572779706,
+              "exposed_nccl_ms": 4.702438800000001,
+              "other_ms": 40.855256950000104,
+              "goal_wall_gap_ms_if_compute_fixed": 16.436857081578978,
+              "median_wall_ms": 590.3811975,
+              "model_mfu_pct": 35.89948943708141,
+              "peak_allocated_bytes": 47277889024,
+              "peak_reserved_bytes": 57208209408
+            },
+            "median_delta_ms": 2.0358979999999747,
+            "faster_steps": 2,
+            "speedup": 0.9817841475857749
+          },
+          "holdout": {
+            "steps": [
+              66,
+              85
+            ],
+            "control": {
+              "wall_ms": 616.70430875,
+              "compute_ms": 555.51263665,
+              "compute_share_pct": 90.07763181936744,
+              "exposed_nccl_ms": 10.442247400000001,
+              "other_ms": 50.749424700000006,
+              "goal_wall_gap_ms_if_compute_fixed": 31.95416490789478,
+              "median_wall_ms": 605.878196
+            },
+            "candidate": {
+              "wall_ms": 597.93356765,
+              "compute_ms": 556.6657575,
+              "compute_share_pct": 93.09826168278346,
+              "exposed_nccl_ms": 11.3584888,
+              "other_ms": 29.909321349999946,
+              "goal_wall_gap_ms_if_compute_fixed": 11.969612386842073,
+              "median_wall_ms": 592.6702425000001
+            },
+            "median_delta_ms": 2.140436999999963,
+            "faster_steps": 3,
+            "speedup": 1.0313926866052576
+          }
+        }
+      }
+    },
+    "numerical_audit": {
+      "sample_source": {
+        "path": "other-optimization/captures/nc-audit-deterministic-kernel-r113-edge-gate-bias-exact/comparison-r93.json",
+        "sha256": "2e1c0290451a2593f42753531e0949c5928bc6d1935de95d65542798af163a57"
+      },
+      "checkpoint_source": {
+        "path": "other-optimization/captures/nc-audit-deterministic-kernel-r113-edge-gate-bias-exact/checkpoint-delta-r93-step16.json",
+        "sha256": "50dd75a8c8de38681b433115243ea2de9c9e2dd2a232ac8b8b3d81df4320ca9c"
+      },
+      "counter_source": {
+        "path": "other-optimization/captures/nc-audit-deterministic-kernel-r113-edge-gate-bias-exact/profile-console.log",
+        "sha256": "0377b01b909f5c7643d06edd5a185e3f79632b8046028cd73ec89e9430f49ff4"
+      },
+      "sample_comparison": {
+        "status": "equivalent_on_audited_steps",
+        "phase": "nc",
+        "world": 8,
+        "first_step": 1,
+        "last_step": 15,
+        "baseline": "<workspace>/fieldsense-balance-20261202/other-optimization/captures/nc-audit-deterministic-kernel-r93-reverse-pair-raw",
+        "candidate": "<workspace>/fieldsense-balance-20261202/other-optimization/captures/nc-audit-deterministic-kernel-r113-edge-gate-bias-exact",
+        "ordered_rank_microbatches_matched": 120,
+        "ordered_rank_microbatches_expected": 120,
+        "ordered_rank_microbatches_matched_with_audit_input_on_at_least_one_side": 8,
+        "rank_step_losses_matched": 120,
+        "rank_step_losses_expected": 120,
+        "loss_max_abs_delta_by_metric": {
+          "__metric_count__/energy_loss": {
+            "max_abs_delta": 0.0,
+            "step": 1,
+            "rank": 0
+          },
+          "__metric_count__/forces_loss": {
+            "max_abs_delta": 0.0,
+            "step": 1,
+            "rank": 0
+          },
+          "__metric_count__/stress_loss": {
+            "max_abs_delta": 0.0,
+            "step": 1,
+            "rank": 0
+          },
+          "energy_loss": {
+            "max_abs_delta": 0.0,
+            "step": 1,
+            "rank": 0
+          },
+          "forces_loss": {
+            "max_abs_delta": 0.0,
+            "step": 1,
+            "rank": 0
+          },
+          "loss": {
+            "max_abs_delta": 0.0,
+            "step": 1,
+            "rank": 0
+          },
+          "stress_loss": {
+            "max_abs_delta": 0.0,
+            "step": 1,
+            "rank": 0
+          }
+        },
+        "state_rank": 0,
+        "state_sections_checked": [
+          "model",
+          "optimizer",
+          "ema_model",
+          "ema_updates",
+          "scheduler",
+          "scaler"
+        ],
+        "state_mismatches_by_step": {
+          "8": {
+            "audit": []
+          },
+          "1": {
+            "audit": []
+          },
+          "15": {
+            "audit": []
+          }
+        },
+        "mismatch_count": 0
+      },
+      "checkpoint_comparison": {
+        "checkpoints": [
+          "<workspace>/fieldsense-balance-20261202/other-optimization/captures/nc-audit-deterministic-kernel-r93-reverse-pair-raw/nc/checkpoints/step-00000016.pt",
+          "<workspace>/fieldsense-balance-20261202/other-optimization/captures/nc-audit-deterministic-kernel-r113-edge-gate-bias-exact/nc/checkpoints/step-00000016.pt"
+        ],
+        "step": 16,
+        "tolerance": 1e-06,
+        "sections": {
+          "model": {
+            "tensors": 509,
+            "elements": 129664326,
+            "changed_elements": 0,
+            "over_tolerance": 0,
+            "max_abs": 0,
+            "max_abs_tensor": null
+          },
+          "optimizer": {
+            "tensors": 1437,
+            "elements": 257726839,
+            "changed_elements": 0,
+            "over_tolerance": 0,
+            "max_abs": 0,
+            "max_abs_tensor": null
+          },
+          "ema_model": {
+            "tensors": 509,
+            "elements": 129664326,
+            "changed_elements": 0,
+            "over_tolerance": 0,
+            "max_abs": 0,
+            "max_abs_tensor": null
+          },
+          "ema_updates": {
+            "tensors": 0,
+            "elements": 0,
+            "changed_elements": 0,
+            "over_tolerance": 0,
+            "max_abs": 0,
+            "max_abs_tensor": null
+          },
+          "scheduler": {
+            "tensors": 0,
+            "elements": 0,
+            "changed_elements": 0,
+            "over_tolerance": 0,
+            "max_abs": 0,
+            "max_abs_tensor": null
+          },
+          "scaler": {
+            "tensors": 0,
+            "elements": 0,
+            "changed_elements": 0,
+            "over_tolerance": 0,
+            "max_abs": 0,
+            "max_abs_tensor": null
+          }
+        }
+      },
+      "per_rank_counters": [
+        {
+          "rank": 0,
+          "attempted": 240,
+          "accepted": 240,
+          "paired_forward": 240,
+          "fused_backward": 240,
+          "native_backward": 0,
+          "owned_bias": 240,
+          "native_bias": 0
+        },
+        {
+          "rank": 1,
+          "attempted": 240,
+          "accepted": 240,
+          "paired_forward": 240,
+          "fused_backward": 240,
+          "native_backward": 0,
+          "owned_bias": 240,
+          "native_bias": 0
+        },
+        {
+          "rank": 2,
+          "attempted": 240,
+          "accepted": 240,
+          "paired_forward": 240,
+          "fused_backward": 240,
+          "native_backward": 0,
+          "owned_bias": 240,
+          "native_bias": 0
+        },
+        {
+          "rank": 3,
+          "attempted": 240,
+          "accepted": 240,
+          "paired_forward": 240,
+          "fused_backward": 240,
+          "native_backward": 0,
+          "owned_bias": 240,
+          "native_bias": 0
+        },
+        {
+          "rank": 4,
+          "attempted": 240,
+          "accepted": 240,
+          "paired_forward": 240,
+          "fused_backward": 240,
+          "native_backward": 0,
+          "owned_bias": 240,
+          "native_bias": 0
+        },
+        {
+          "rank": 5,
+          "attempted": 240,
+          "accepted": 240,
+          "paired_forward": 240,
+          "fused_backward": 240,
+          "native_backward": 0,
+          "owned_bias": 240,
+          "native_bias": 0
+        },
+        {
+          "rank": 6,
+          "attempted": 240,
+          "accepted": 240,
+          "paired_forward": 240,
+          "fused_backward": 240,
+          "native_backward": 0,
+          "owned_bias": 240,
+          "native_bias": 0
+        },
+        {
+          "rank": 7,
+          "attempted": 240,
+          "accepted": 240,
+          "paired_forward": 240,
+          "fused_backward": 240,
+          "native_backward": 0,
+          "owned_bias": 240,
+          "native_bias": 0
+        }
+      ]
+    },
+    "local_replay": {
+      "source": {
+        "path": "other-optimization/captures/nc-ffn-gate-bias-exact-graph-vm16-gpu2-r112.jsonl",
+        "sha256": "1a331df824e8ab2cdfe84a37a86c8f323f6ebd8c803896699904e130048f6c4d"
+      },
+      "results": [
+        {
+          "rows": 95874,
+          "split": 1,
+          "db_storage_bytes": 4096,
+          "f_b1": "bitwise",
+          "gpu_ms": [
+            5.252739143371582,
+            4.970472145080567
+          ]
+        },
+        {
+          "rows": 100740,
+          "split": 1,
+          "db_storage_bytes": 4096,
+          "f_b1": "bitwise",
+          "gpu_ms": [
+            5.652139282226562,
+            5.349305534362793
+          ]
+        }
+      ]
+    },
+    "later_combinations": {
+      "R203": {
+        "source": {
+          "path": "other-optimization/captures/nc-kernel-r203-reverse-forward-experiment/comparison.json",
+          "sha256": "c1c5e18cb99b92c07817eed502d7348f2653850de84fe071b26864372bfc2a41"
+        },
+        "main_ms_per_step": [
+          608.916545,
+          588.8241601
+        ],
+        "holdout_ms_per_step": [
+          610.5805825,
+          597.8637845999999
+        ],
+        "main_mfu_pct": [
+          35.30621684897334,
+          36.510967174048254
+        ]
+      },
+      "R213": {
+        "source": {
+          "path": "other-optimization/captures/nc-kernel-r213-reverse-forward-repeat-experiment/comparison.json",
+          "sha256": "a5a4244822c6003f5ce352d20084b3fb4f233153148fdc0cd40384efaf1a6350"
+        },
+        "main_ms_per_step": [
+          598.36688705,
+          586.0707344
+        ],
+        "holdout_ms_per_step": [
+          598.3397552499999,
+          592.69632845
+        ],
+        "main_mfu_pct": [
+          35.92869198809994,
+          36.682499771477474
+        ]
+      },
+      "R231": {
+        "source": {
+          "path": "other-optimization/captures/nc-kernel-r231-reverse-w1-w2-composed-experiment/comparison.json",
+          "sha256": "4e99b7f18c0a8705923e17834ea22a602efbc9686e3357de9b493586f54d637a"
+        },
+        "main_ms_per_step": [
+          587.59177725,
+          583.7689779
+        ],
+        "holdout_ms_per_step": [
+          595.8430231,
+          590.37653285
+        ],
+        "main_mfu_pct": [
+          36.587543279304185,
+          36.82713606679584
+        ]
+      },
+      "R242": {
+        "source": {
+          "path": "other-optimization/captures/nc-kernel-r242-reverse-w1-w2-repeat-experiment/comparison.json",
+          "sha256": "f25fb265fb2c33acad091efc9590fad52e625c168cd8560b2c0ab60114d21aa4"
+        },
+        "main_ms_per_step": [
+          587.87225015,
+          587.9448152
+        ],
+        "holdout_ms_per_step": [
+          594.4290387,
+          596.0549215
+        ],
+        "main_mfu_pct": [
+          36.570087421565006,
+          36.565573885339084
+        ]
+      }
+    }
+  },
+  "c": {
+    "microbatch_size_per_rank": 32,
+    "gradient_accumulation_steps": 2,
+    "sample_plan": "long-balance/strategies/trial-017-c8-whole-w1-history/plan-8-c.json",
+    "selected": [
+      "R123 candidate",
+      "R132 candidate"
+    ],
+    "pairs": {
+      "R111": {
+        "source": {
+          "path": "other-optimization/captures/c-kernel-r111-dense-w32-four-warps/comparison.json",
+          "sha256": "0860e5f09d55faf0835eb9d00526a9c85b96324396526c1b61f5e32c96236e46"
+        },
+        "run_order": "candidate-first",
+        "logical_model_flops": 2219017670497807,
+        "flop_reference": "other-optimization/captures/c-kernel-flops-layers-r1/mfu-baseline.json",
+        "distributed_fp32_peak_flops_per_second": 520000000000000,
+        "control": {
+          "manifest": {
+            "path": "other-optimization/captures/c-kernel-r111-dense-w32-four-warps-control/capture.json",
+            "sha256": "3295cf7a1a4b237abf5e07c02067d81ffeb3d8f8dfc9c752bb8accd563121bf5"
+          },
+          "host": "8gpu-host-a",
+          "runtime": "layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm",
+          "kernel_modes": [
+            "gate-accum",
+            "neighborhood",
+            "rms2-prune-large",
+            "ragged32",
+            "manual-deep",
+            "reverse-norm-rows",
+            "silu-adjoint",
+            "qkv-unbind",
+            "geometry-cat",
+            "c-input-adjoint",
+            "rms-outer-columns",
+            "softmax-double-c",
+            "reverse-affine-small-c"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "candidate": {
+          "manifest": {
+            "path": "other-optimization/captures/c-kernel-r111-dense-w32-four-warps/capture.json",
+            "sha256": "9fe54ff9b3415e44e9919819ee29a0d633d186973e4ccd3eb7d0256a004a04d6"
+          },
+          "host": "8gpu-host-a",
+          "runtime": "layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm",
+          "kernel_modes": [
+            "gate-accum",
+            "neighborhood",
+            "rms2-prune-large",
+            "ragged32",
+            "manual-deep",
+            "reverse-norm-rows",
+            "silu-adjoint",
+            "qkv-unbind",
+            "geometry-cat",
+            "c-input-adjoint",
+            "rms-outer-columns",
+            "softmax-double-c",
+            "reverse-affine-small-c",
+            "dense-w32-four-warps-c"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "windows": {
+          "main": {
+            "steps": [
+              26,
+              45
+            ],
+            "control": {
+              "wall_ms": 805.9813483,
+              "compute_ms": 695.656891,
+              "compute_share_pct": 86.31178531206713,
+              "exposed_nccl_ms": 24.8525347,
+              "other_ms": 85.47192260000006,
+              "goal_wall_gap_ms_if_compute_fixed": 33.02924718888892,
+              "median_wall_ms": 800.0033555,
+              "model_mfu_pct": 26.47295550346822,
+              "peak_allocated_bytes": 34769377792,
+              "peak_reserved_bytes": 44472205312
+            },
+            "candidate": {
+              "wall_ms": 806.1829376,
+              "compute_ms": 688.6536943,
+              "compute_share_pct": 85.42151690162488,
+              "exposed_nccl_ms": 39.8392875,
+              "other_ms": 77.68995579999996,
+              "goal_wall_gap_ms_if_compute_fixed": 41.01216615555563,
+              "median_wall_ms": 780.8416255,
+              "model_mfu_pct": 26.466335834011108,
+              "peak_allocated_bytes": 34536987136,
+              "peak_reserved_bytes": 44470108160
+            },
+            "median_delta_ms": -10.194075999999939,
+            "faster_steps": 16,
+            "speedup": 0.9997499459606525
+          },
+          "holdout": {
+            "steps": [
+              66,
+              85
+            ],
+            "control": {
+              "wall_ms": 804.9214561,
+              "compute_ms": 711.53074255,
+              "compute_share_pct": 88.39753707119499,
+              "exposed_nccl_ms": 16.8458295,
+              "other_ms": 76.54488404999998,
+              "goal_wall_gap_ms_if_compute_fixed": 14.331742155555617,
+              "median_wall_ms": 804.2649605
+            },
+            "candidate": {
+              "wall_ms": 800.5198661000001,
+              "compute_ms": 710.73480445,
+              "compute_share_pct": 88.78415571528312,
+              "exposed_nccl_ms": 14.08884305,
+              "other_ms": 75.69621860000011,
+              "goal_wall_gap_ms_if_compute_fixed": 10.814527822222317,
+              "median_wall_ms": 801.073395
+            },
+            "median_delta_ms": -5.569553999999982,
+            "faster_steps": 18,
+            "speedup": 1.005498414450904
+          }
+        }
+      },
+      "R116": {
+        "source": {
+          "path": "other-optimization/captures/c-kernel-r116-dense-w32-four-warps-repeat/comparison.json",
+          "sha256": "81254a152f40dfecbeb3d581a245bcd53e18c6151ab81641edebafbb8b23301b"
+        },
+        "run_order": "control-first",
+        "logical_model_flops": 2219017670497807,
+        "flop_reference": "other-optimization/captures/c-kernel-flops-layers-r1/mfu-baseline.json",
+        "distributed_fp32_peak_flops_per_second": 520000000000000,
+        "control": {
+          "manifest": {
+            "path": "other-optimization/captures/c-kernel-r116-dense-w32-four-warps-repeat-control/capture.json",
+            "sha256": "3295cf7a1a4b237abf5e07c02067d81ffeb3d8f8dfc9c752bb8accd563121bf5"
+          },
+          "host": "8gpu-host-a",
+          "runtime": "layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm",
+          "kernel_modes": [
+            "gate-accum",
+            "neighborhood",
+            "rms2-prune-large",
+            "ragged32",
+            "manual-deep",
+            "reverse-norm-rows",
+            "silu-adjoint",
+            "qkv-unbind",
+            "geometry-cat",
+            "c-input-adjoint",
+            "rms-outer-columns",
+            "softmax-double-c",
+            "reverse-affine-small-c"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "candidate": {
+          "manifest": {
+            "path": "other-optimization/captures/c-kernel-r116-dense-w32-four-warps-repeat/capture.json",
+            "sha256": "9fe54ff9b3415e44e9919819ee29a0d633d186973e4ccd3eb7d0256a004a04d6"
+          },
+          "host": "8gpu-host-a",
+          "runtime": "layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm",
+          "kernel_modes": [
+            "gate-accum",
+            "neighborhood",
+            "rms2-prune-large",
+            "ragged32",
+            "manual-deep",
+            "reverse-norm-rows",
+            "silu-adjoint",
+            "qkv-unbind",
+            "geometry-cat",
+            "c-input-adjoint",
+            "rms-outer-columns",
+            "softmax-double-c",
+            "reverse-affine-small-c",
+            "dense-w32-four-warps-c"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "windows": {
+          "main": {
+            "steps": [
+              26,
+              45
+            ],
+            "control": {
+              "wall_ms": 806.7007596000001,
+              "compute_ms": 691.7224438999999,
+              "compute_share_pct": 85.74709217368138,
+              "exposed_nccl_ms": 23.6191896,
+              "other_ms": 91.35912610000017,
+              "goal_wall_gap_ms_if_compute_fixed": 38.120266377777966,
+              "median_wall_ms": 796.767111,
+              "model_mfu_pct": 26.44934706736976,
+              "peak_allocated_bytes": 34769377792,
+              "peak_reserved_bytes": 44409290752
+            },
+            "candidate": {
+              "wall_ms": 836.2583801000001,
+              "compute_ms": 691.0144803000001,
+              "compute_share_pct": 82.63169574663853,
+              "exposed_nccl_ms": 40.33964935,
+              "other_ms": 104.90425045,
+              "goal_wall_gap_ms_if_compute_fixed": 68.46451310000009,
+              "median_wall_ms": 792.7197424999999,
+              "model_mfu_pct": 25.514492742804887,
+              "peak_allocated_bytes": 34536987136,
+              "peak_reserved_bytes": 44472205312
+            },
+            "median_delta_ms": -0.7549974999999449,
+            "faster_steps": 10,
+            "speedup": 0.9646549186192126
+          },
+          "holdout": {
+            "steps": [
+              66,
+              85
+            ],
+            "control": {
+              "wall_ms": 810.1150286,
+              "compute_ms": 712.7391198,
+              "compute_share_pct": 87.97998983326107,
+              "exposed_nccl_ms": 12.4564465,
+              "other_ms": 84.91946229999994,
+              "goal_wall_gap_ms_if_compute_fixed": 18.182673266666598,
+              "median_wall_ms": 806.612555
+            },
+            "candidate": {
+              "wall_ms": 827.5935368500001,
+              "compute_ms": 706.88584325,
+              "compute_share_pct": 85.41461620647262,
+              "exposed_nccl_ms": 13.816197500000001,
+              "other_ms": 106.89149610000008,
+              "goal_wall_gap_ms_if_compute_fixed": 42.164822127777825,
+              "median_wall_ms": 808.4138965
+            },
+            "median_delta_ms": -4.3698590000000195,
+            "faster_steps": 16,
+            "speedup": 0.9788803229221351
+          }
+        }
+      },
+      "R123": {
+        "source": {
+          "path": "other-optimization/captures/c-kernel-r123-dense-w32-gc-control-factor/comparison.json",
+          "sha256": "bfb8af113f8da3d014510dce4b9abee249bbb86c4c1619dbea9a408011db45fb"
+        },
+        "run_order": "candidate-first",
+        "logical_model_flops": 2219017670497807,
+        "flop_reference": "other-optimization/captures/c-kernel-flops-layers-r1/mfu-baseline-gc-factor-r123.json",
+        "distributed_fp32_peak_flops_per_second": 520000000000000,
+        "control": {
+          "manifest": {
+            "path": "other-optimization/captures/c-kernel-r123-dense-w32-gc-control-factor-control/capture.json",
+            "sha256": "24f687e0ea966434a2de4bd4910321a284ff916bb8024ae6de028809c5c6ee71"
+          },
+          "host": "8gpu-host-a",
+          "runtime": "layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm-gc-freeze-gc-trace",
+          "kernel_modes": [
+            "gate-accum",
+            "neighborhood",
+            "rms2-prune-large",
+            "ragged32",
+            "manual-deep",
+            "reverse-norm-rows",
+            "silu-adjoint",
+            "qkv-unbind",
+            "geometry-cat",
+            "c-input-adjoint",
+            "rms-outer-columns",
+            "softmax-double-c",
+            "reverse-affine-small-c"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "candidate": {
+          "manifest": {
+            "path": "other-optimization/captures/c-kernel-r123-dense-w32-gc-control-factor/capture.json",
+            "sha256": "54fe5886541a92ee75f6c33c68a6600079b90279bee700618894792f7ea0ac43"
+          },
+          "host": "8gpu-host-a",
+          "runtime": "layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm-gc-freeze-gc-trace",
+          "kernel_modes": [
+            "gate-accum",
+            "neighborhood",
+            "rms2-prune-large",
+            "ragged32",
+            "manual-deep",
+            "reverse-norm-rows",
+            "silu-adjoint",
+            "qkv-unbind",
+            "geometry-cat",
+            "c-input-adjoint",
+            "rms-outer-columns",
+            "softmax-double-c",
+            "reverse-affine-small-c",
+            "dense-w32-four-warps-c"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "windows": {
+          "main": {
+            "steps": [
+              26,
+              45
+            ],
+            "control": {
+              "wall_ms": 800.19421695,
+              "compute_ms": 693.6376981999999,
+              "compute_share_pct": 86.68366797798811,
+              "exposed_nccl_ms": 9.304635350000002,
+              "other_ms": 97.25188340000012,
+              "goal_wall_gap_ms_if_compute_fixed": 29.4856633944446,
+              "median_wall_ms": 776.9928535,
+              "model_mfu_pct": 26.66441211172167,
+              "peak_allocated_bytes": 34769377792,
+              "peak_reserved_bytes": 44472205312
+            },
+            "candidate": {
+              "wall_ms": 778.89145625,
+              "compute_ms": 688.8795634,
+              "compute_share_pct": 88.44358965196956,
+              "exposed_nccl_ms": 11.566932149999998,
+              "other_ms": 78.44496069999998,
+              "goal_wall_gap_ms_if_compute_fixed": 13.469719138888877,
+              "median_wall_ms": 769.2187715,
+              "model_mfu_pct": 27.393686500167234,
+              "peak_allocated_bytes": 34536987136,
+              "peak_reserved_bytes": 44472205312
+            },
+            "median_delta_ms": -7.536271999999997,
+            "faster_steps": 20,
+            "speedup": 1.0273501019032394
+          },
+          "holdout": {
+            "steps": [
+              66,
+              85
+            ],
+            "control": {
+              "wall_ms": 813.9294808,
+              "compute_ms": 711.27358185,
+              "compute_share_pct": 87.38761755513501,
+              "exposed_nccl_ms": 18.3541226,
+              "other_ms": 84.30177634999994,
+              "goal_wall_gap_ms_if_compute_fixed": 23.62550096666655,
+              "median_wall_ms": 809.799848
+            },
+            "candidate": {
+              "wall_ms": 801.75080205,
+              "compute_ms": 710.7734016,
+              "compute_share_pct": 88.6526586294171,
+              "exposed_nccl_ms": 13.841232350000002,
+              "other_ms": 77.13616809999989,
+              "goal_wall_gap_ms_if_compute_fixed": 12.002578049999897,
+              "median_wall_ms": 802.0773704999999
+            },
+            "median_delta_ms": -4.965694000000042,
+            "faster_steps": 19,
+            "speedup": 1.015190104854102
+          }
+        }
+      },
+      "R132": {
+        "source": {
+          "path": "other-optimization/captures/c-kernel-r132-dense-w32-gc-repeat/comparison.json",
+          "sha256": "a0439a057e5821696e53556619a2532719100a19bd9267f08bcd67a1f51e680a"
+        },
+        "run_order": "control-first",
+        "logical_model_flops": 2219017670497807,
+        "flop_reference": "other-optimization/captures/c-kernel-flops-layers-r1/mfu-baseline-gc-factor-r123.json",
+        "distributed_fp32_peak_flops_per_second": 520000000000000,
+        "control": {
+          "manifest": {
+            "path": "other-optimization/captures/c-kernel-r132-dense-w32-gc-repeat-control/capture.json",
+            "sha256": "24f687e0ea966434a2de4bd4910321a284ff916bb8024ae6de028809c5c6ee71"
+          },
+          "host": "8gpu-host-a",
+          "runtime": "layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm-gc-freeze-gc-trace",
+          "kernel_modes": [
+            "gate-accum",
+            "neighborhood",
+            "rms2-prune-large",
+            "ragged32",
+            "manual-deep",
+            "reverse-norm-rows",
+            "silu-adjoint",
+            "qkv-unbind",
+            "geometry-cat",
+            "c-input-adjoint",
+            "rms-outer-columns",
+            "softmax-double-c",
+            "reverse-affine-small-c"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "candidate": {
+          "manifest": {
+            "path": "other-optimization/captures/c-kernel-r132-dense-w32-gc-repeat/capture.json",
+            "sha256": "54fe5886541a92ee75f6c33c68a6600079b90279bee700618894792f7ea0ac43"
+          },
+          "host": "8gpu-host-a",
+          "runtime": "layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm-gc-freeze-gc-trace",
+          "kernel_modes": [
+            "gate-accum",
+            "neighborhood",
+            "rms2-prune-large",
+            "ragged32",
+            "manual-deep",
+            "reverse-norm-rows",
+            "silu-adjoint",
+            "qkv-unbind",
+            "geometry-cat",
+            "c-input-adjoint",
+            "rms-outer-columns",
+            "softmax-double-c",
+            "reverse-affine-small-c",
+            "dense-w32-four-warps-c"
+          ],
+          "baseline_rank_steps_compared": 624,
+          "ordered_rank_samples_match_baseline": true
+        },
+        "windows": {
+          "main": {
+            "steps": [
+              26,
+              45
+            ],
+            "control": {
+              "wall_ms": 810.5259112,
+              "compute_ms": 692.03239055,
+              "compute_share_pct": 85.38066223267705,
+              "exposed_nccl_ms": 12.499046249999997,
+              "other_ms": 105.99447440000006,
+              "goal_wall_gap_ms_if_compute_fixed": 41.60103281111117,
+              "median_wall_ms": 775.626843,
+              "model_mfu_pct": 26.324523467216235,
+              "peak_allocated_bytes": 34769377792,
+              "peak_reserved_bytes": 44430262272
+            },
+            "candidate": {
+              "wall_ms": 782.8031549499999,
+              "compute_ms": 689.8488169,
+              "compute_share_pct": 88.12545178667078,
+              "exposed_nccl_ms": 13.0960792,
+              "other_ms": 79.85825884999993,
+              "goal_wall_gap_ms_if_compute_fixed": 16.304469505555517,
+              "median_wall_ms": 772.671726,
+              "model_mfu_pct": 27.25679915218797,
+              "peak_allocated_bytes": 34536987136,
+              "peak_reserved_bytes": 44451233792
+            },
+            "median_delta_ms": -0.9125799999999344,
+            "faster_steps": 12,
+            "speedup": 1.0354147221746581
+          },
+          "holdout": {
+            "steps": [
+              66,
+              85
+            ],
+            "control": {
+              "wall_ms": 801.6786578,
+              "compute_ms": 709.95025095,
+              "compute_share_pct": 88.55795823457183,
+              "exposed_nccl_ms": 17.7753205,
+              "other_ms": 73.95308634999995,
+              "goal_wall_gap_ms_if_compute_fixed": 12.845045633333257,
+              "median_wall_ms": 801.9801545
+            },
+            "candidate": {
+              "wall_ms": 799.88365015,
+              "compute_ms": 705.9957158999999,
+              "compute_share_pct": 88.26230111936985,
+              "exposed_nccl_ms": 17.922170350000002,
+              "other_ms": 75.96576390000006,
+              "goal_wall_gap_ms_if_compute_fixed": 15.443965816666719,
+              "median_wall_ms": 801.093053
+            },
+            "median_delta_ms": -2.157697999999982,
+            "faster_steps": 16,
+            "speedup": 1.0022440859363275
+          }
+        }
+      }
+    },
+    "numerical_audit": {
+      "sample_source": {
+        "path": "other-optimization/captures/c-audit-deterministic-kernel-r109-dense-w32-four-warps/comparison-r88.json",
+        "sha256": "33dbfbdc20c81b10e0967fd1e0caaf8f2a7239534e3ae4aa8837af11b0601f0d"
+      },
+      "checkpoint_source": {
+        "path": "other-optimization/captures/c-audit-deterministic-kernel-r109-dense-w32-four-warps/checkpoint-delta-r88-step18.json",
+        "sha256": "542c94feb00bd560267207aaf2cac18ff8620138596e1a29dbdf04f8c19eea58"
+      },
+      "counter_source": {
+        "path": "other-optimization/captures/c-audit-deterministic-kernel-r109-dense-w32-four-warps/profile-console.log",
+        "sha256": "9f00dcb7910710167de6cf4da2d52e7e94bcd13421891ce267b94258bf445bcf"
+      },
+      "sample_comparison": {
+        "status": "different",
+        "phase": "c",
+        "world": 8,
+        "first_step": 1,
+        "last_step": 15,
+        "baseline": "<workspace>/fieldsense-balance-20261202/other-optimization/captures/c-audit-deterministic-kernel-r88-reverse-affine-small",
+        "candidate": "<workspace>/fieldsense-balance-20261202/other-optimization/captures/c-audit-deterministic-kernel-r109-dense-w32-four-warps",
+        "ordered_rank_microbatches_matched": 240,
+        "ordered_rank_microbatches_expected": 240,
+        "ordered_rank_microbatches_matched_with_audit_input_on_at_least_one_side": 16,
+        "rank_step_losses_matched": 72,
+        "rank_step_losses_expected": 120,
+        "loss_max_abs_delta_by_metric": {
+          "__metric_count__/aux_forces_loss": {
+            "max_abs_delta": 0.0,
+            "step": 1,
+            "rank": 0
+          },
+          "__metric_count__/aux_stress_loss": {
+            "max_abs_delta": 0.0,
+            "step": 1,
+            "rank": 0
+          },
+          "__metric_count__/energy_loss": {
+            "max_abs_delta": 0.0,
+            "step": 1,
+            "rank": 0
+          },
+          "__metric_count__/forces_loss": {
+            "max_abs_delta": 0.0,
+            "step": 1,
+            "rank": 0
+          },
+          "__metric_count__/stress_loss": {
+            "max_abs_delta": 0.0,
+            "step": 1,
+            "rank": 0
+          },
+          "aux_forces_loss": {
+            "max_abs_delta": 3.270093309364671e-13,
+            "step": 14,
+            "rank": 0
+          },
+          "aux_stress_loss": {
+            "max_abs_delta": 2.842170943040401e-14,
+            "step": 10,
+            "rank": 0
+          },
+          "energy_loss": {
+            "max_abs_delta": 4.3655745685100555e-11,
+            "step": 12,
+            "rank": 0
+          },
+          "forces_loss": {
+            "max_abs_delta": 1.7695993975719304e-10,
+            "step": 13,
+            "rank": 0
+          },
+          "loss": {
+            "max_abs_delta": 2.171887322766075e-10,
+            "step": 14,
+            "rank": 0
+          },
+          "stress_loss": {
+            "max_abs_delta": 3.637978807091713e-12,
+            "step": 11,
+            "rank": 0
+          }
+        },
+        "state_rank": 0,
+        "state_sections_checked": [
+          "model",
+          "optimizer",
+          "ema_model",
+          "ema_updates",
+          "scheduler",
+          "scaler"
+        ],
+        "state_mismatches_by_step": {
+          "8": {
+            "audit": [
+              "optimizer"
+            ]
+          },
+          "1": {
+            "audit": []
+          },
+          "15": {
+            "audit": [
+              "model",
+              "optimizer",
+              "ema_model"
+            ]
+          }
+        },
+        "mismatch_count": 268
+      },
+      "checkpoint_comparison": {
+        "checkpoints": [
+          "<workspace>/fieldsense-balance-20261202/other-optimization/captures/c-audit-deterministic-kernel-r88-reverse-affine-small/c/checkpoints/step-00000018.pt",
+          "<workspace>/fieldsense-balance-20261202/other-optimization/captures/c-audit-deterministic-kernel-r109-dense-w32-four-warps/c/checkpoints/step-00000018.pt"
+        ],
+        "step": 18,
+        "tolerance": 1e-06,
+        "sections": {
+          "model": {
+            "tensors": 515,
+            "elements": 129664332,
+            "changed_elements": 198385,
+            "over_tolerance": 0,
+            "max_abs": 1.1920928955078125e-07,
+            "max_abs_tensor": "model.model._foundation_encoder.neighbor_species.weight"
+          },
+          "optimizer": {
+            "tensors": 1437,
+            "elements": 257726839,
+            "changed_elements": 224154291,
+            "over_tolerance": 0,
+            "max_abs": 7.275957614183426e-12,
+            "max_abs_tensor": "optimizer.state.195.exp_avg"
+          },
+          "ema_model": {
+            "tensors": 515,
+            "elements": 129664332,
+            "changed_elements": 4186,
+            "over_tolerance": 0,
+            "max_abs": 3.725290298461914e-09,
+            "max_abs_tensor": "ema_model.model._token_processor.geometry_fusion.9.0.weight"
+          },
+          "ema_updates": {
+            "tensors": 0,
+            "elements": 0,
+            "changed_elements": 0,
+            "over_tolerance": 0,
+            "max_abs": 0,
+            "max_abs_tensor": null
+          },
+          "scheduler": {
+            "tensors": 0,
+            "elements": 0,
+            "changed_elements": 0,
+            "over_tolerance": 0,
+            "max_abs": 0,
+            "max_abs_tensor": null
+          },
+          "scaler": {
+            "tensors": 0,
+            "elements": 0,
+            "changed_elements": 0,
+            "over_tolerance": 0,
+            "max_abs": 0,
+            "max_abs_tensor": null
+          }
+        }
+      },
+      "per_rank_counters": [
+        {
+          "rank": 0,
+          "forward_attempted": 560,
+          "forward_launched": 560,
+          "forward_fallback": 0,
+          "first_recorded": 560,
+          "first_terminal": 560,
+          "first_no_upstream": 0,
+          "second_launched": 560,
+          "second_higher_order": 0,
+          "second_no_direction": 0,
+          "second_warps": 4
+        },
+        {
+          "rank": 1,
+          "forward_attempted": 576,
+          "forward_launched": 576,
+          "forward_fallback": 0,
+          "first_recorded": 576,
+          "first_terminal": 576,
+          "first_no_upstream": 0,
+          "second_launched": 576,
+          "second_higher_order": 0,
+          "second_no_direction": 0,
+          "second_warps": 4
+        },
+        {
+          "rank": 2,
+          "forward_attempted": 576,
+          "forward_launched": 576,
+          "forward_fallback": 0,
+          "first_recorded": 576,
+          "first_terminal": 576,
+          "first_no_upstream": 0,
+          "second_launched": 576,
+          "second_higher_order": 0,
+          "second_no_direction": 0,
+          "second_warps": 4
+        },
+        {
+          "rank": 3,
+          "forward_attempted": 560,
+          "forward_launched": 560,
+          "forward_fallback": 0,
+          "first_recorded": 560,
+          "first_terminal": 560,
+          "first_no_upstream": 0,
+          "second_launched": 560,
+          "second_higher_order": 0,
+          "second_no_direction": 0,
+          "second_warps": 4
+        },
+        {
+          "rank": 4,
+          "forward_attempted": 576,
+          "forward_launched": 576,
+          "forward_fallback": 0,
+          "first_recorded": 576,
+          "first_terminal": 576,
+          "first_no_upstream": 0,
+          "second_launched": 576,
+          "second_higher_order": 0,
+          "second_no_direction": 0,
+          "second_warps": 4
+        },
+        {
+          "rank": 5,
+          "forward_attempted": 560,
+          "forward_launched": 560,
+          "forward_fallback": 0,
+          "first_recorded": 560,
+          "first_terminal": 560,
+          "first_no_upstream": 0,
+          "second_launched": 560,
+          "second_higher_order": 0,
+          "second_no_direction": 0,
+          "second_warps": 4
+        },
+        {
+          "rank": 6,
+          "forward_attempted": 576,
+          "forward_launched": 576,
+          "forward_fallback": 0,
+          "first_recorded": 576,
+          "first_terminal": 576,
+          "first_no_upstream": 0,
+          "second_launched": 576,
+          "second_higher_order": 0,
+          "second_no_direction": 0,
+          "second_warps": 4
+        },
+        {
+          "rank": 7,
+          "forward_attempted": 576,
+          "forward_launched": 576,
+          "forward_fallback": 0,
+          "first_recorded": 576,
+          "first_terminal": 576,
+          "first_no_upstream": 0,
+          "second_launched": 576,
+          "second_higher_order": 0,
+          "second_no_direction": 0,
+          "second_warps": 4
+        }
+      ]
+    },
+    "local_replay": {
+      "source": {
+        "path": "other-optimization/captures/c-dense-w32-vm16-gpu2-r101-warp4.jsonl",
+        "sha256": "4cdd94f8ccc64eb8f9a2e485abcb2d387c8240cc8d22bd39aebafa4a51718a7b"
+      },
+      "results": [
+        {
+          "sample": "kernel-sample-c_manual_attention-r0-s8-d32-w32.pt",
+          "rows": 213,
+          "index": 0,
+          "warps": 4,
+          "errors": {
+            "F": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ],
+            "B1": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ],
+            "B2": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ],
+            "connected_B2": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ]
+          },
+          "timing_ms": {
+            "F": [
+              0.054054397344589236,
+              0.02595199942588806,
+              0.05257920026779175
+            ],
+            "B1": [
+              0.17184959650039672,
+              0.10349760055541993,
+              0.16681920289993285
+            ],
+            "B2": [
+              0.21341280937194823,
+              0.18031519651412964,
+              0.2122607946395874
+            ]
+          }
+        },
+        {
+          "sample": "kernel-sample-c_manual_attention-r0-s8-d32-w32.pt",
+          "rows": 213,
+          "index": 1,
+          "warps": 4,
+          "errors": {
+            "F": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ],
+            "B1": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ],
+            "B2": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ],
+            "connected_B2": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ]
+          },
+          "timing_ms": {
+            "F": [
+              0.05150399804115295,
+              0.025894400477409363,
+              0.05130239725112915
+            ],
+            "B1": [
+              0.1705407977104187,
+              0.10584640502929688,
+              0.16747679710388183
+            ],
+            "B2": [
+              0.2312527894973755,
+              0.18143359422683716,
+              0.2308527946472168
+            ]
+          }
+        },
+        {
+          "sample": "kernel-sample-c_manual_attention-r5-s26-d32-w32.pt",
+          "rows": 228,
+          "index": 0,
+          "warps": 4,
+          "errors": {
+            "F": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ],
+            "B1": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ],
+            "B2": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ],
+            "connected_B2": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ]
+          },
+          "timing_ms": {
+            "F": [
+              0.05190560221672058,
+              0.02778240144252777,
+              0.052155202627182005
+            ],
+            "B1": [
+              0.1696320056915283,
+              0.10502879619598389,
+              0.16649919748306274
+            ],
+            "B2": [
+              0.24341280460357667,
+              0.19637919664382936,
+              0.24307680130004883
+            ]
+          }
+        },
+        {
+          "sample": "kernel-sample-c_manual_attention-r5-s26-d32-w32.pt",
+          "rows": 228,
+          "index": 1,
+          "warps": 4,
+          "errors": {
+            "F": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ],
+            "B1": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ],
+            "B2": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ],
+            "connected_B2": [
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              },
+              {
+                "max_abs": 0.0,
+                "bitwise": true
+              }
+            ]
+          },
+          "timing_ms": {
+            "F": [
+              0.05328959822654724,
+              0.027846398949623107,
+              0.05193439722061157
+            ],
+            "B1": [
+              0.16905440092086793,
+              0.10580159425735473,
+              0.16737279891967774
+            ],
+            "B2": [
+              0.24387359619140625,
+              0.197708797454834,
+              0.24305760860443115
+            ]
+          }
+        }
+      ]
+    },
+    "gc_r123": {
+      "candidate": {
+        "source": {
+          "path": "other-optimization/captures/c-kernel-r123-dense-w32-gc-control-factor/gc-analysis.json",
+          "sha256": "a5c64648af533c0653264b9464cd29a8d0712f57ef3c9cbf299a30826c5ba062"
+        },
+        "steps": [
+          26,
+          85
+        ],
+        "longest_pause": {
+          "rank": 6,
+          "step": 40,
+          "generation": 2,
+          "stage": "step-000040/train/forward_and_loss/autograd_grad",
+          "start_ns": 242432320322803,
+          "end_ns": 242432326549100,
+          "wall_ms": 6.226297,
+          "thread_cpu_ms": 6.163846,
+          "collected": 0
+        }
+      },
+      "control": {
+        "source": {
+          "path": "other-optimization/captures/c-kernel-r123-dense-w32-gc-control-factor-control/gc-analysis.json",
+          "sha256": "8438b493c8b216d5fb29436bc1a381ea191077b990ff5208b6774cad965acc90"
+        },
+        "steps": [
+          26,
+          85
+        ],
+        "longest_pause": {
+          "rank": 0,
+          "step": 82,
+          "generation": 2,
+          "stage": "step-000082/train/forward_and_loss/pet_processor/block-4/edge_attention/attention_qkv_core_output/attention_scores",
+          "start_ns": 242630926206687,
+          "end_ns": 242630933251317,
+          "wall_ms": 7.04463,
+          "thread_cpu_ms": 7.043835,
+          "collected": 0
+        }
+      }
+    },
+    "later_combinations": {
+      "R206": {
+        "source": {
+          "path": "other-optimization/captures/c-kernel-r206-early-edge-center-experiment/comparison.json",
+          "sha256": "e7a5f101d90949e028a666bdba59f6401db6d7e3527750dd92872367ebe57fba"
+        },
+        "main_ms_per_step": [
+          766.3063741,
+          758.30403035
+        ],
+        "holdout_ms_per_step": [
+          782.5886353,
+          781.49009125
+        ],
+        "main_mfu_pct": [
+          27.843574177795976,
+          28.137405995749656
+        ]
+      },
+      "R230": {
+        "source": {
+          "path": "other-optimization/captures/c-kernel-r230-center-repeat-experiment/comparison.json",
+          "sha256": "288e0d9aaacf886e84ba2873d0887c310000642a5a6f1d29c26046d9c7c05535"
+        },
+        "main_ms_per_step": [
+          763.4083319499999,
+          761.00508785
+        ],
+        "holdout_ms_per_step": [
+          784.25760115,
+          780.29315205
+        ],
+        "main_mfu_pct": [
+          27.949273641892464,
+          28.037537081981842
+        ]
+      },
+      "R238": {
+        "source": {
+          "path": "other-optimization/captures/c-kernel-r238-gate-late-experiment/comparison.json",
+          "sha256": "285957a3c2cb7f7b7c2f36c1390fbedf69430f10206481ac6a4dee7413f3043d"
+        },
+        "main_ms_per_step": [
+          750.405812,
+          752.5998910999999
+        ],
+        "holdout_ms_per_step": [
+          768.2116659999999,
+          770.80989005
+        ],
+        "main_mfu_pct": [
+          28.433559587317298,
+          28.350666300237556
+        ]
+      }
+    }
+  },
+  "mfu_reference": {
+    "ordered_rank_samples_encoding": "ASCII compact JSON [rank,step,[microbatch system ID lists]] followed by LF, rank ascending then step ascending",
+    "nc": {
+      "logical_model_flops": 2235848116392554,
+      "distributed_fp32_peak_flops_per_second": 520000000000000,
+      "flop_source": {
+        "path": "other-optimization/captures/nc-kernel-flops-layers-r1/mfu-baseline.json",
+        "sha256": "d86a2b467bd0823ef87b840c767ad725a5d989ec740afdfc0ed6bc0381d21c5f"
+      },
+      "ordered_sample_source": "long-balance/runs/trial-016-nc8-expanded-slot/8-nc",
+      "ordered_rank_samples_sha256": "fcbf68a2f12af0911083d0d651910f354b1e151d92ac8a90bc8aea336debb88c",
+      "sample_steps": [
+        8,
+        85
+      ],
+      "microbatches_per_rank": [
+        128
+      ],
+      "c_parent_sha256": null
+    },
+    "c": {
+      "logical_model_flops": 2219017670497807,
+      "distributed_fp32_peak_flops_per_second": 520000000000000,
+      "flop_source": {
+        "path": "other-optimization/captures/c-kernel-flops-layers-r1/mfu-baseline-gc-factor-r123.json",
+        "sha256": "01e331f2c79019f15a86298446702a75fc798d3f14ebc014f75927299c0f8db3"
+      },
+      "ordered_sample_source": "long-balance/runs/trial-017-c8-whole-w1-history/8-c",
+      "ordered_rank_samples_sha256": "0572c02115e724269a02bc84a588fb4bf8aa0d8e8f75541a2abdab25f5f4c1a8",
+      "sample_steps": [
+        8,
+        85
+      ],
+      "microbatches_per_rank": [
+        32,
+        32
+      ],
+      "c_parent_sha256": "0b98085c71c2c08e47a725ba690aa3ac5f6a1132a679581fc8f7aa40d8e0d615"
+    }
+  }
+}

@@ -195,6 +195,8 @@ def main():
         "nsys_executable": nsys if backend == "nsys" else None,
         "profiled_rank": trace_rank,
         "local_optimization": os.environ.get("E113_OTHER_EXPERIMENT"),
+        "custom_kernels": os.environ.get("FIELDSENSE_E113_KERNEL_MODE"),
+        "peak_memory_window": os.environ.get("FIELDSENSE_E113_PEAK_WINDOW"),
         "profile_markers": ("step-and-sample-ids" if backend == "cupti-minimal"
                             else "detailed" if args.detail else "baseline-light"),
         "model": {"depth": args.depth, "edge_width": args.edge_width,

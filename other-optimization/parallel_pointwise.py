@@ -31,7 +31,7 @@ def _split_native(function):
     return scope['node_ffn'], scope['edge_ffn']
 
 
-def install(*, streams=None):
+def install(*, streams=None, edge_override=None):
     from orb_models.forcefield.local_recipe_processor import PointwiseFFN
 
     original = inspect.unwrap(PointwiseFFN.forward)
@@ -52,7 +52,7 @@ def install(*, streams=None):
         node_stream.wait_stream(main)
         with torch.cuda.stream(node_stream):
             node_result = node_ffn(self, nodes)
-        edge_result = edge_ffn(self, edges)
+        edge_result = edge_ffn(self, edges) if edge_override is None else edge_override(edge_ffn, self, edges)
         main.wait_stream(node_stream)
         # Subsequent native blocks consume this allocation on their usual stream.
         node_result.record_stream(main)

@@ -1,8 +1,25 @@
-# FieldSense E113 训练性能基线（约 131M）
+# FieldSense E113 训练性能（约 131M）
 
-**算子优化的对照组固定在 `271bd14`（`before kernel optimization`）**。单机 8 张 RTX PRO 5000 72 GB，严格 FP32，模型实际为 **129,664,253 参数**。NC 和 C 各有一套对照配置，均沿用已验证的负载均衡和通信设置。
+单机 8 张 RTX PRO 5000 72 GB，严格 FP32，模型实际为 **129,664,253 参数**。`main` 依次保存三个可检出的版本。
 
-## 汇报结果
+| 标签 | 版本 | 复跑入口 |
+| --- | --- | --- |
+| `original-baseline-130m` | 历史原始训练。原生 ORB 建图、默认 DDP | 检出该标签后运行 `./run-baseline.sh` |
+| `baseline-before-kernels` | T16/T17 分批、绑核、通信与运行时优化 | `./run-baseline.sh` |
+| `stable-kernels` | T16/T17 上复验过的 NC R131、C R123/R132 算子组合 | `./run-kernels.sh` |
+
+## 算子版历史实测
+
+下表为 CUPTI 主窗 optimizer step **26–45** 和留出窗 **66–85**。同阶段的入选配置保持对应基线的精度、批量和逐 rank 样本顺序。
+
+| 阶段 | 主窗 ms/step | 留出窗 ms/step | 主窗 MFU | 峰值 allocated |
+| --- | ---: | ---: | ---: | ---: |
+| NC，R131 和 R146 对照 | 587.95–589.60 | 595.93–616.70 | **36.46%–36.57%** | 44.03 GiB |
+| C，R123 和 R132 | 778.89–782.80 | 799.88–801.75 | **27.26%–27.39%** | 32.17 GiB |
+
+NC 的最后一项门控与 bias 梯度融合通过了八卡逐位审计。C 的 W32 四 warp 路径在同机换序的两个窗口均有整步收益，训练状态差值在 `1e-6` 内。C 两轮的峰值 allocated 都比各自对照低约 0.22 GiB，第二轮的峰值 reserved 比对照高 20 MiB。 [选择依据、shape 守卫和数值审计](docs/kernel-selection.md)
+
+## 两个 baseline 的历史实测
 
 同为 Nsight Systems、optimizer step **8–14** 的端到端实测。GPU 计算占比取 rank 0 非 NCCL kernel 区间并集除以八卡整步墙钟。墙钟按每步最早开始到最晚结束计算，两个阶段分别比较。
 
@@ -32,6 +49,19 @@ C 的历史原始基线来自另一台同规格实例。以同机原始复测的
 
 ## 复跑与溯源
 
+在具备下述环境和原始输入的节点上，先从源码构建选中阶段的扩展和 CUPTI 采集库，再启动复跑。
+
+```bash
+python_bin=${FIELDSENSE_E113_PYTHON:-python3}
+"$python_bin" -B build-kernels.py all
+./run-kernels.sh nc kernels-nc
+./run-kernels.sh c kernels-c
+```
+
+对照可以运行相同入口并追加 `--predecessor`。它移去 NC 的末项门控 bias 融合或 C 的 W32 四 warp 路径，两侧保留同一运行时。 [构建、复跑和结果读取](docs/reproduce.md#复跑算子版)
+
+算子优化前的 Nsight 对照仍可运行。
+
 ```bash
 ./run-baseline.sh nc baseline-nc
 ./run-baseline.sh c baseline-c
@@ -41,4 +71,4 @@ C 的历史原始基线来自另一台同规格实例。以同机原始复测的
 
 [NC 实测配置](configs/nc.toml) · [C 实测配置](configs/c.toml) · [NC 采集核验](evidence/nc-profile-model.json) · [C 采集核验](evidence/c-profile-model.json)
 
-标签 `baseline-before-kernels` 指向本仓库的第二次提交。训练与测量代码来自原始 `271bd14d10cc57e70e96207dd5e62c0a156b1a3b`，汇报材料来自 `15c0d90b8d1eb44be2461373cb5bf0a625c439ca`。根目录启动脚本为它定位原始归档。
+第一阶段来自原始 baseline 快照 `ef2018f`。第二阶段的训练与测量代码来自 `271bd14`，汇报材料来自 `15c0d90`。第三阶段的历史实测随 [证据索引](evidence/kernel-selection.json) 保存。

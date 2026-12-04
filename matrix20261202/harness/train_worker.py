@@ -163,12 +163,29 @@ def main():
         install_clean_c_overlap(trainer_module, buffer_guard=guard, batch_readback=batch_normalizer_readback)
         if "-batch-normalizer-readback" in experiment:
             print(f"E113_BATCHED_NORMALIZER_READBACK rank={os.environ.get('RANK', '0')}", flush=True)
+    mode = os.environ.get("FIELDSENSE_E113_KERNEL_MODE")
+    if mode:
+        from orb_models import forcefield
+
+        overlay = Path(__file__).resolve().parents[2] / "model-overlay" / "orb_models" / "forcefield"
+        forcefield.__path__.append(str(overlay.resolve(strict=True)))
     if os.environ.get("E113_OTHER_EXPERIMENT") or os.environ.get("E113_OTHER_AUDIT_DIR"):
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "other-optimization"))
         from orbv3_repro.training import trainer as trainer_module
         from runtime import install as install_other_experiment
 
         install_other_experiment(trainer_module)
+    if mode:
+        from orb_models.forcefield.kernels.integration import install as install_kernels
+        from orbv3_repro.training import trainer as trainer_module
+
+        install_kernels(trainer_module, mode)
+    if memory_window := os.environ.get("FIELDSENSE_E113_PEAK_WINDOW"):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "other-optimization"))
+        from orbv3_repro.training import trainer as trainer_module
+        from peak_memory import install as install_peak
+
+        install_peak(trainer_module, memory_window)
     if os.environ.get("FIELDSENSE_PROFILE"):
         if os.environ.get("FIELDSENSE_PROFILE_DETAIL") == "1":
             import fieldsense_detail_profile as profile
