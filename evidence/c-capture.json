@@ -1,0 +1,27 @@
+{
+  "precision": "fp32",
+  "phase": "c",
+  "ranks": 8,
+  "warmup": 6,
+  "steps": 8,
+  "backend": "nsys",
+  "c_parent": {
+    "checkpoint": "/home/tione/notebook/home/zhoushouxin/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt",
+    "sha256": "0b98085c71c2c08e47a725ba690aa3ac5f6a1132a679581fc8f7aa40d8e0d615"
+  },
+  "nsys_executable": "/home/tione/notebook/home/zhoushouxin/.local/nvidia/nsight-systems/2026.1.3.425/target-linux-x64/nsys",
+  "profile_markers": "baseline-light",
+  "model": {
+    "depth": 16,
+    "edge_width": 256,
+    "node_width": 1024,
+    "expected_parameters": 129664253,
+    "sequence": "SFR-DFR",
+    "block_recipe": "pet"
+  },
+  "microbatch_size": 32,
+  "gradient_accumulation_steps": 2,
+  "baseline_inputs": null,
+  "frozen_source_sha256": "5a63d44d471861d14595a61f14ded3321691e2b62dc56a72b214bf327affa249",
+  "hostname": "VM-17-16-ubuntu"
+}

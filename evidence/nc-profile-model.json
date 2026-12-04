@@ -1,0 +1,38 @@
+{
+  "phase": "nc",
+  "parameter_count": 129664253,
+  "trainable_parameter_count": 128863180,
+  "processor": {
+    "blocks": 16,
+    "dim": 184,
+    "edge_width": 256,
+    "final_edge_readout": false,
+    "foundation_ablation": "encoding-readout-zbl-off",
+    "geometry": "shared-initial-per-macro",
+    "heads": 8,
+    "input_encoding": "pet-cartesian-species-D184",
+    "kind": "local-recipe-v1",
+    "message_graph": "orb-original",
+    "node_width": 1024,
+    "recipe": "pet",
+    "reverse": "periodic-identity-masked-native-residual",
+    "sequence": "SFR-DFR"
+  },
+  "profiled_steps": [
+    8,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14
+  ],
+  "microbatch_structure_count_by_rank": [
+    128
+  ],
+  "effective_global_batch": 1024,
+  "baseline_rank_steps_compared": 56,
+  "same_rank_local_sample_ids_as_baseline": true,
+  "warmstart": null,
+  "precision_contract": "strict-fp32-v1"
+}

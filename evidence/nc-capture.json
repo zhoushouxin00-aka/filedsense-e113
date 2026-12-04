@@ -1,0 +1,24 @@
+{
+  "precision": "fp32",
+  "phase": "nc",
+  "ranks": 8,
+  "warmup": 6,
+  "steps": 8,
+  "backend": "nsys",
+  "c_parent": null,
+  "nsys_executable": "/home/tione/notebook/home/zhoushouxin/.local/nvidia/nsight-systems/2026.1.3.425/target-linux-x64/nsys",
+  "profile_markers": "baseline-light",
+  "model": {
+    "depth": 16,
+    "edge_width": 256,
+    "node_width": 1024,
+    "expected_parameters": 129664253,
+    "sequence": "SFR-DFR",
+    "block_recipe": "pet"
+  },
+  "microbatch_size": 128,
+  "gradient_accumulation_steps": 1,
+  "baseline_inputs": "/home/tione/notebook/home/zhoushouxin/fieldsense-precision-20261125/profiles/fp32/nc/attempt.OaQczLUf/capture",
+  "frozen_source_sha256": "5a63d44d471861d14595a61f14ded3321691e2b62dc56a72b214bf327affa249",
+  "hostname": "VM-17-16-ubuntu"
+}

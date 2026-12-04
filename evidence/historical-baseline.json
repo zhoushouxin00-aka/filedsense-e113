@@ -1,0 +1,120 @@
+{
+  "nc": {
+    "capture": "/home/tione/notebook/home/zhoushouxin/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture",
+    "nsys_report": "/home/tione/notebook/home/zhoushouxin/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/rank0.nsys-rep",
+    "host": "VM-17-16-ubuntu",
+    "source_matrix": "/home/tione/notebook/home/zhoushouxin/fieldsense-balance-20261202/matrix20261202/matrix.json",
+    "model_parameter_count": 129664253,
+    "data_fingerprint": "cd4a4763506d243d066333c406f0c3de037ab80a544c0175e7f00e68a23272bc",
+    "ordered_samples_sha256": "b33265e56811fb1497540b7c0811d7af9a9249cecdd6dd027ef87358ad05a089",
+    "selected_steps": [
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14
+    ],
+    "wall_ms": 998.257798142857,
+    "rank0_compute_ms": 768.3948092857144,
+    "rank0_compute_share_pct": 76.97358445035178,
+    "rank0_exposed_nccl_ms": 148.38323114285714,
+    "steps": [
+      {
+        "step": 8,
+        "wall_ms": 1019.197007,
+        "rank0_compute_ms": 680.025746
+      },
+      {
+        "step": 9,
+        "wall_ms": 1014.238824,
+        "rank0_compute_ms": 733.361004
+      },
+      {
+        "step": 10,
+        "wall_ms": 979.929206,
+        "rank0_compute_ms": 850.425579
+      },
+      {
+        "step": 11,
+        "wall_ms": 1036.332051,
+        "rank0_compute_ms": 658.015194
+      },
+      {
+        "step": 12,
+        "wall_ms": 938.672514,
+        "rank0_compute_ms": 820.770887
+      },
+      {
+        "step": 13,
+        "wall_ms": 968.370009,
+        "rank0_compute_ms": 832.287942
+      },
+      {
+        "step": 14,
+        "wall_ms": 1031.064976,
+        "rank0_compute_ms": 803.877313
+      }
+    ]
+  },
+  "c": {
+    "capture": "/home/tione/notebook/home/zhoushouxin/fieldsense-scaling-20261201/attempts/130m-c-m32.7KOVLh/capture",
+    "nsys_report": "/home/tione/notebook/home/zhoushouxin/fieldsense-scaling-20261201/attempts/130m-c-m32.7KOVLh/capture/rank0.nsys-rep",
+    "host": "VM-17-16-ubuntu",
+    "source_matrix": "/home/tione/notebook/home/zhoushouxin/fieldsense-balance-20261202/matrix20261202/matrix.json",
+    "model_parameter_count": 129664253,
+    "data_fingerprint": "8a212200c032aa84dd1f72ea93b846150d543ad8a2800473ebbfd242d300be41",
+    "ordered_samples_sha256": "7ecd8d275dce55d070ab3a26607da4aa551da1d8b3bf513433a384c19019d9f8",
+    "selected_steps": [
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14
+    ],
+    "wall_ms": 1633.926564857143,
+    "rank0_compute_ms": 1114.553995,
+    "rank0_compute_share_pct": 68.21322444790825,
+    "rank0_exposed_nccl_ms": 316.5786457142857,
+    "steps": [
+      {
+        "step": 8,
+        "wall_ms": 1569.408003,
+        "rank0_compute_ms": 1127.344985
+      },
+      {
+        "step": 9,
+        "wall_ms": 1789.088083,
+        "rank0_compute_ms": 1422.010872
+      },
+      {
+        "step": 10,
+        "wall_ms": 1534.038533,
+        "rank0_compute_ms": 848.417831
+      },
+      {
+        "step": 11,
+        "wall_ms": 1493.220181,
+        "rank0_compute_ms": 1018.275008
+      },
+      {
+        "step": 12,
+        "wall_ms": 1525.787425,
+        "rank0_compute_ms": 994.072826
+      },
+      {
+        "step": 13,
+        "wall_ms": 1888.289459,
+        "rank0_compute_ms": 1404.580659
+      },
+      {
+        "step": 14,
+        "wall_ms": 1637.65427,
+        "rank0_compute_ms": 987.175784
+      }
+    ]
+  }
+}
