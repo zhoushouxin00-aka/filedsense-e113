@@ -30,10 +30,18 @@ def nsys_path():
 def worker():
     env = os.environ.copy()
     rank = int(env.get("RANK", "0"))
+    if cpusets := env.get("E113_CPUSETS"):
+        local_rank = int(env["LOCAL_RANK"])
+        start, end = map(int, cpusets.split(",")[local_rank].split("-"))
+        cpus = set(range(start, end + 1))
+        if not cpus or not cpus.issubset(os.sched_getaffinity(0)):
+            raise ValueError(f"E113 rank {rank} CPU range {start}-{end} is unavailable")
+        os.sched_setaffinity(0, cpus)
+        print(f"E113 rank {rank} bound to CPUs {start}-{end}", flush=True)
     backend = env["FIELDSENSE_PROFILE_BACKEND"]
     env["FIELDSENSE_PROFILE"] = "wall"
     worker_command = [sys.executable, "-B", str(ROOT / "train_worker.py"), *sys.argv[2:]]
-    if rank == 0:
+    if rank == int(env.get("FIELDSENSE_TRACE_RANK", "0")):
         env["FIELDSENSE_PROFILE"] = backend
         if backend == "nsys":
             nsys = env["FIELDSENSE_NSYS"]
@@ -41,7 +49,7 @@ def worker():
             worker_command = [
                 nsys, "profile", "--capture-range=cudaProfilerApi", "--capture-range-end=stop",
                 "--trace=cuda,nvtx", "--sample=none", "--cpuctxsw=none",
-                "--force-overwrite=true", "--wait=primary", f"--output={work / 'rank0'}",
+                "--force-overwrite=true", "--wait=primary", f"--output={work / f'rank{rank}'}",
                 *worker_command,
             ]
     os.execve(worker_command[0], worker_command, env)
@@ -117,8 +125,9 @@ def main():
     parser.add_argument("--gpus", type=int, default=8)
     parser.add_argument("--warmup", type=int, default=6)
     parser.add_argument("--steps", type=int, default=8)
-    parser.add_argument("--backend", choices=("auto", "nsys", "events", "wall"), default="auto")
+    parser.add_argument("--backend", choices=("auto", "nsys", "events", "wall", "cupti", "cupti-minimal"), default="auto")
     parser.add_argument("--c-parent", type=Path, help="Same-size NC EMA checkpoint for C")
+    parser.add_argument("--c-parent-sha256", help="Expected SHA-256 for the explicit C checkpoint")
     parser.add_argument("--depth", type=int, default=4)
     parser.add_argument("--edge-width", type=int, default=96)
     parser.add_argument("--microbatch-size", type=int, help="Explicit OOM fallback; default NC 128, C 64")
@@ -134,21 +143,26 @@ def main():
         parser.error("A microbatch must contain at least one structure")
     if args.phase == "c" and (args.depth, args.edge_width) != (4, 96) and not args.c_parent:
         parser.error("C for a scaled variant requires a same-size --c-parent")
+    if args.c_parent_sha256 and (args.phase != "c" or not args.c_parent):
+        parser.error("--c-parent-sha256 requires C with an explicit --c-parent")
     nsys = nsys_path()
     if args.backend == "nsys" and not nsys:
         parser.error("No executable Nsight Systems binary was located")
     backend = ("nsys" if nsys else "events") if args.backend == "auto" else args.backend
+    trace_rank = int(os.environ.get("FIELDSENSE_TRACE_RANK", "0"))
+    if not 0 <= trace_rank < args.gpus or (trace_rank and backend != "nsys"):
+        parser.error("Nonzero trace rank is available only for Nsight diagnostics on a configured rank")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     handoff = load_handoff()
     source = stage_frozen_source(handoff)
     parent = None
     if args.phase == "c":
-        checkpoint, expected = (args.c_parent, None) if args.c_parent else archived_parent()
+        checkpoint, expected = (args.c_parent, args.c_parent_sha256) if args.c_parent else archived_parent()
         checkpoint = checkpoint.resolve(strict=True)
         digest = handoff.sha256(checkpoint)
         if expected is not None and expected != digest:
-            raise ValueError("The archived NC parent does not match the handoff hash")
+            raise ValueError("The NC parent does not match the expected SHA-256")
         parent = {"checkpoint": str(checkpoint), "sha256": digest}
     # Keep the full input distribution, per-rank microbatch, accumulation, data
     # augmentation, sampler, and workers. Disable only validation and checkpoint
@@ -169,13 +183,20 @@ def main():
         explicit_validation_steps=[], validate_final_step=False,
         checkpoint_every_steps=0, log_every_steps=50,
     )
+    if os.environ.get("E113_OTHER_AUDIT_DETERMINISTIC") == "1":
+        if not os.environ.get("E113_OTHER_AUDIT_DIR"):
+            raise ValueError("Determinism is reserved for the separate numerical audit")
+        runtime["deterministic_algorithms"] = True
     config_path = output / "profile.toml"
     handoff.write_config(config_path, config)
     handoff.write_json(output / "capture.json", {
         "precision": args.precision, "phase": args.phase, "ranks": args.gpus,
         "warmup": args.warmup, "steps": args.steps, "backend": backend, "c_parent": parent,
         "nsys_executable": nsys if backend == "nsys" else None,
-        "profile_markers": "detailed" if args.detail else "baseline-light",
+        "profiled_rank": trace_rank,
+        "local_optimization": os.environ.get("E113_OTHER_EXPERIMENT"),
+        "profile_markers": ("step-and-sample-ids" if backend == "cupti-minimal"
+                            else "detailed" if args.detail else "baseline-light"),
         "model": {"depth": args.depth, "edge_width": args.edge_width,
                   "node_width": 4 * args.edge_width,
                   "expected_parameters": args.expected_parameters,
@@ -212,20 +233,22 @@ def main():
     with TemporaryDirectory(prefix="fieldsense-profile-", dir="/tmp") as work:
         env["FIELDSENSE_PROFILE_PATH"] = work
         scratch = Path(work)
+        if env.get("FIELDSENSE_LOCAL_NCCL_LOGS") == "1":
+            env["NCCL_DEBUG_FILE"] = str(scratch / "nccl-%h-%p.log")
         try:
             with (output / "profile-console.log").open("x") as log:
                 subprocess.run(command, cwd=HANDOFF_ROOT, env=env, stdout=log,
                                stderr=subprocess.STDOUT, check=True)
             if backend == "nsys":
                 subprocess.run([nsys, "export", "--type=sqlite", "--force-overwrite=true",
-                                "--output=rank0.sqlite", "rank0.nsys-rep"],
+                                f"--output=rank{trace_rank}.sqlite", f"rank{trace_rank}.nsys-rep"],
                                cwd=scratch, check=True)
         finally:
             for item in scratch.iterdir():
                 if item.is_file():
                     shutil.copy2(item, output / item.name)
-    subprocess.run([sys.executable, "-B", str(ROOT / "summarize_profile.py"), str(output)],
-                   check=True)
+    if backend != "cupti-minimal" and trace_rank == 0:
+        subprocess.run([sys.executable, "-B", str(ROOT / "summarize_profile.py"), str(output)], check=True)
     verify_capture(output, args, data["max_structures_per_batch"], runtime["gradient_accumulation_steps"])
 
 

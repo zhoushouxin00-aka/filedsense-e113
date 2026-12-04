@@ -8,7 +8,7 @@ import sys
 
 HANDOFF_ROOT = Path(os.environ.get(
     "FIELDSENSE_HANDOFF_ROOT",
-    "/home/tione/notebook/home/zhoushouxin/mlip/fieldsense/20261124",
+    str(Path(__file__).resolve().parents[2]),
 )).resolve()
 SOURCE = Path(os.environ.get("FIELDSENSE_TRAINING_SOURCE", HANDOFF_ROOT / "source")).resolve()
 PRECISIONS = ("fp32", "tf32", "bf16")
@@ -20,6 +20,11 @@ def worker_environment(precision):
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="42",
                PYTHONUNBUFFERED="1", OMP_NUM_THREADS="2", MKL_NUM_THREADS="2",
                OPENBLAS_NUM_THREADS="2", PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True")
+    local_experiment = env.get("E113_OTHER_EXPERIMENT")
+    if local_experiment and (local_experiment == "async-allocator" or "-async-allocator" in local_experiment):
+        env["PYTORCH_CUDA_ALLOC_CONF"] = "backend:cudaMallocAsync"
+    if local_experiment in {"threads1", "typed-norm-metric-threads1"}:
+        env.update(OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
     env.pop("TORCH_ALLOW_TF32_CUBLAS_OVERRIDE", None)
     if precision == "tf32":
         env.pop("NVIDIA_TF32_OVERRIDE", None)
@@ -128,6 +133,42 @@ def main():
     install_precision(cli, selected.precision)
     if selected.gpu_gate:
         install_validation_gate()
+    if os.environ.get("E113_BATCHED_DIAGNOSTICS") == "1":
+        from orbv3_repro.training import trainer as trainer_module
+        from batched_diagnostics import install as install_diagnostics
+        install_diagnostics(trainer_module)
+        if os.environ.get("E113_SHARED_GRADIENT_NORM") == "1":
+            from batched_diagnostics import frozen_buffer_guard
+            from shared_gradient_norm import install as install_shared_norm
+            install_shared_norm(trainer_module, frozen_buffer_guard=frozen_buffer_guard)
+    if os.environ.get("E113_BATCHED_METRIC_READBACK") == "1":
+        from orbv3_repro.training import trainer as trainer_module
+        from batched_metric_readback import install as install_metric_readback
+        install_metric_readback(trainer_module)
+    if os.environ.get("E113_CACHED_EMA_COUNTER") == "1":
+        from cached_ema_counter import install as install_cached_ema
+        install_cached_ema()
+    if os.environ.get("E113_CLEAN_C_OVERLAP") == "1":
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "c-overlap"))
+        from orbv3_repro.training import trainer as trainer_module
+        from clean_c_overlap import install as install_clean_c_overlap
+        guard = None
+        if os.environ.get("E113_BATCHED_DIAGNOSTICS") == "1":
+            from batched_diagnostics import frozen_buffer_guard
+            guard = frozen_buffer_guard
+        experiment = os.environ.get("E113_OTHER_EXPERIMENT", "")
+        batch_normalizer_readback = experiment in {
+            "check-readback", "layout-norm-metric",
+        } or "-batch-normalizer-readback" in experiment
+        install_clean_c_overlap(trainer_module, buffer_guard=guard, batch_readback=batch_normalizer_readback)
+        if "-batch-normalizer-readback" in experiment:
+            print(f"E113_BATCHED_NORMALIZER_READBACK rank={os.environ.get('RANK', '0')}", flush=True)
+    if os.environ.get("E113_OTHER_EXPERIMENT") or os.environ.get("E113_OTHER_AUDIT_DIR"):
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "other-optimization"))
+        from orbv3_repro.training import trainer as trainer_module
+        from runtime import install as install_other_experiment
+
+        install_other_experiment(trainer_module)
     if os.environ.get("FIELDSENSE_PROFILE"):
         if os.environ.get("FIELDSENSE_PROFILE_DETAIL") == "1":
             import fieldsense_detail_profile as profile
@@ -154,6 +195,20 @@ def main():
             raise
 
     Trainer._train_step = report_training_error
+    import comm_experiments
+    comm_experiments.install()
+    if os.environ.get("E113_FIXED_BALANCE"):
+        if loader := os.environ.get("LONG_BALANCE_LOADER"):
+            sys.path.insert(0, str(Path(loader).resolve(strict=True)))
+        from fixed_balance import install as install_fixed_balance
+        install_fixed_balance(cli_args[cli_args.index("--config") + 1])
+    if os.environ.get("E113_ASYNC_NORMALIZER_CHECK") == "1":
+        from orbv3_repro.training import trainer as trainer_module
+        if os.environ.get("E113_EARLY_NORMALIZER_CHECK") == "1":
+            from early_normalizer_check import install as install_async_check
+        else:
+            from async_normalizer_check import install as install_async_check
+        install_async_check(trainer_module)
     return cli.main(cli_args)
 
 

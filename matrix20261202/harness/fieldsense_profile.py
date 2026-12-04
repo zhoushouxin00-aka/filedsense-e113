@@ -25,6 +25,8 @@ _RANGES = None
 _WORKER_SPANS = None
 _CONSUMED = None
 _FFNS = None
+_KERNEL_TRACE = None
+_CUPTI_MODES = {"cupti", "cupti-minimal"}
 
 
 def _append(name, value):
@@ -68,10 +70,12 @@ def _step(trainer):
     device = trainer.distributed.device
     if device.type != "cuda":
         raise RuntimeError("FieldSense step profiling requires CUDA")
-    if index == _WARMUP + 1 and _MODE in {"nsys", "events"}:
+    if index == _WARMUP + 1 and _MODE in {"nsys", "events"} | _CUPTI_MODES:
         torch.cuda.synchronize(device)
         if _MODE == "nsys":
             torch.cuda.profiler.start()
+        elif _MODE in _CUPTI_MODES:
+            _KERNEL_TRACE.start()
     _STACK = []
     _RANGES = []
     _CONSUMED = []
@@ -87,10 +91,12 @@ def _step(trainer):
         _CONSUMED = None
         _STACK = None
         _RANGES = None
-        if _MODE == "events" or (_MODE == "nsys" and index == _WARMUP + _STEPS):
+        if _MODE == "events" or (_MODE in {"nsys"} | _CUPTI_MODES and index == _WARMUP + _STEPS):
             torch.cuda.synchronize(device)
         if _MODE == "nsys" and index == _WARMUP + _STEPS:
             torch.cuda.profiler.stop()
+        elif _MODE in _CUPTI_MODES and index == _WARMUP + _STEPS:
+            _KERNEL_TRACE.stop(_OUTPUT)
         if complete:
             _append(f"steps-rank-{_RANK}.jsonl", {
                 "step": index, "start_ns": started, "end_ns": ended, "consumed": consumed,
@@ -138,7 +144,7 @@ def _tag(owner, attribute, name, *, cuda=True):
     setattr(owner, attribute, profiled)
 
 
-def _patch_loader(atomic_system, foundation, ase_data):
+def _patch_loader(atomic_system, foundation, ase_data, *, record_worker_spans=True):
     from torch.utils.data._utils.fetch import _MapDatasetFetcher
     from torch.utils.data.dataloader import _BaseDataLoaderIter
 
@@ -155,6 +161,8 @@ def _patch_loader(atomic_system, foundation, ase_data):
         return result
 
     _BaseDataLoaderIter.__next__ = profiled_next
+    if not record_worker_spans:
+        return
     fetch = _MapDatasetFetcher.fetch
 
     @functools.wraps(fetch)
@@ -204,18 +212,39 @@ def _patch_loader(atomic_system, foundation, ase_data):
 
 def _patch_local_recipe(recipe, transformer):
     processor = recipe.LocalRecipeProcessor
-    import block_ranges
+    init = processor.__init__
 
-    block_ranges.install(recipe, _range)
+    @functools.wraps(init)
+    def profiled_init(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        for index, macro in enumerate(self.macros, start=1):
+            for op in macro:
+                op._fieldsense_block = index
+
+    processor.__init__ = profiled_init
     _tag(processor, "forward", "pet_processor")
     _tag(processor, "_metadata", "gpu_bucket_metadata")
     _tag(recipe, "reverse_edges", "gpu_reverse_edge_index")
     _tag(transformer.AttentionBlock, "forward", "attention_qkv_core_output")
     _tag(transformer, "manual_attention", "attention_scores")
     _tag(torch.nn.functional, "scaled_dot_product_attention", "attention_scores")
-    _tag(recipe.LocalAttention, "forward", "edge_attention")
-    _tag(recipe.PointwiseFFN, "forward", "ffn")
 
+    def macro_range(cls, name):
+        original = cls.forward
+
+        @functools.wraps(original)
+        def profiled(self, *args, **kwargs):
+            index = getattr(self, "_fieldsense_block", None)
+            if _STACK is None or index is None:
+                return original(self, *args, **kwargs)
+            with _range(f"block-{index}"), _range(name):
+                return original(self, *args, **kwargs)
+
+        cls.forward = profiled
+
+    macro_range(recipe.LocalAttention, "edge_attention")
+    macro_range(recipe.PointwiseFFN, "ffn")
+    macro_range(recipe.ReverseFusion, "reverse_fusion")
     ffn_forward = recipe.PointwiseFFN.forward
 
     @functools.wraps(ffn_forward)
@@ -241,33 +270,29 @@ def _patch_local_recipe(recipe, transformer):
     transformer.FeedForward.forward = profiled_ffn
 
 def install():
-    global _MODE, _OUTPUT, _RANK, _WARMUP, _STEPS
+    global _MODE, _OUTPUT, _RANK, _WARMUP, _STEPS, _KERNEL_TRACE
     from orb_models.forcefield import _pet_transformer, atomic_system, local_recipe_processor
     from orbv3_repro import foundation
     from orbv3_repro.data import ase_data
     from orbv3_repro.training import trainer
 
     _MODE = os.environ["FIELDSENSE_PROFILE"]
-    if _MODE not in {"nsys", "events", "wall"}:
+    if _MODE not in {"nsys", "events", "wall"} | _CUPTI_MODES:
         raise ValueError(f"Unsupported FIELDSENSE_PROFILE mode: {_MODE}")
+    if _MODE in _CUPTI_MODES:
+        from cupti_kernels import KernelTrace
+
+        _KERNEL_TRACE = KernelTrace()
     _OUTPUT = Path(os.environ["FIELDSENSE_PROFILE_PATH"])
     _OUTPUT.mkdir(parents=True, exist_ok=True)
     _RANK = int(os.environ.get("RANK", "0"))
     _WARMUP = int(os.environ.get("FIELDSENSE_PROFILE_WARMUP", "5"))
     _STEPS = int(os.environ.get("FIELDSENSE_PROFILE_STEPS", "10"))
-    _patch_loader(atomic_system, foundation, ase_data)
-    _tag(foundation.PETMessageGraph, "forward", "gpu_adaptive_graph")
-    _tag(foundation.PETInputEncoder, "encode_edges", "gpu_initial_edge_encoding")
+    minimal = os.environ.get("FIELDSENSE_PROFILE_BACKEND") == "cupti-minimal"
+    _patch_loader(atomic_system, foundation, ase_data, record_worker_spans=not minimal)
     _patch_fit(trainer)
-    if _MODE == "nsys":
-        fit = trainer.Trainer.fit
-
-        @functools.wraps(fit)
-        def fit_with_autograd_nvtx(self, *args, **kwargs):
-            with torch.autograd.profiler.emit_nvtx():
-                return fit(self, *args, **kwargs)
-
-        trainer.Trainer.fit = fit_with_autograd_nvtx
+    if minimal:
+        return
     _tag(trainer.Trainer, "_train_step", "train")
     _tag(trainer.Trainer, "_prepare_batch", "h2d")
     _tag(trainer.Trainer, "_verify_batch_targets", "input_checks")

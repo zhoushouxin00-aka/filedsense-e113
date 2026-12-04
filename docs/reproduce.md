@@ -1,39 +1,43 @@
-# 历史原始基线的复跑与来源
+# 复跑 E113 算子优化前基线
 
-启动脚本调用两次历史采集各自使用的原始 runner。NC 使用 `runner/capture`，C 使用 `runner/capture-recovery`。C 的 recovery worker 增加 OOM 退出诊断，训练计算仍走原始代码。复跑使用历史成功采集的固定微批和模型规模。C 原始采集前曾尝试微批 64 和 48，均因显存不足退出。
+从仓库根目录使用 `run-baseline.sh`。它将 NC 映射到 `typed-norm-parallel-buckets`，将 C 映射到 `layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm`，再调用 `271bd14` 的原始启动器。启动器载入 T16/T17 计划，预热 6 步并采集 79 步。报告窗口为 optimizer step 8–14、26–45 和 66–85，均包含首尾。
 
-| 阶段 | 历史采集 | 启动与核验 |
-| --- | --- | --- |
-| NC | `130m-nc-m128.Txxo6e` | 每卡 128，累积 1 次。历史原流程还对照了同批形状的 5M NC 采集，56 个 rank-step 的有序样本一致。 |
-| C | `130m-c-m32.7KOVLh` | 每卡 32，累积 2 次。加载同规模原始 NC 第 15 步的 EMA checkpoint，校验 SHA-256。 |
+## 运行环境与输入
 
-两个阶段统一预热 6 步、采集 8 步。原始统计剔除采集启动边界的第 7 步，分析第 8–14 步。第 15 步用于完成采集退场；NC 的第 15 步 EMA 来自原始归档。保留 `global_permutation` 采样、原有 ORB 图和 DDP。`balanced_batching=false`，精度契约为 `strict-fp32-v1`。
+已实测环境为 8 张 NVIDIA RTX PRO 5000 72 GB（SM 120）、Python 3.12、PyTorch 2.11.0+cu128、CUDA 12.8、Nsight Systems 2026.1。节点须分配到完整八张空卡，进程 CPU 亲和性需覆盖编号 0–255，以沿用每 rank 32 核的配置。原启动器会在节点的 `/tmp` 暂存时间线、SQLite 和逐卡记录，启动前确认有数 GiB 可用空间。
 
-[NC 采集元数据](../evidence/nc-capture.json) · [C 采集元数据](../evidence/c-capture.json) · [NC 核验](../evidence/nc-profile-model.json) · [C 核验](../evidence/c-profile-model.json)
-
-## 环境与归档
-
-历史环境为 Python 3.12、PyTorch 2.11.0+cu128、CUDA 12.8、Nsight Systems 2026.1。用空闲的同规格八卡节点运行，确保其本地 `/tmp` 有足够空间写 timeline 和 SQLite。节点的通信与进程调度使用原生配置。
-
-| 环境变量 | 默认路径或作用 |
+| 环境变量 | 默认取值或内容 |
 | --- | --- |
-| `FIELDSENSE_HANDOFF_ROOT` | `/home/tione/notebook/home/zhoushouxin/mlip/fieldsense/20261124`。含 `train.py`、`source.tar` 与 `handoff/inputs/`，数据路径来自清单。 |
-| `FIELDSENSE_E113_PYTHON` | `/home/tione/notebook/share/checkpoint/pet/maoruicong/operations/p0109/runtime-a02/bin/python`。 |
-| `FIELDSENSE_NSYS` | 开发机的 Nsight Systems 2026.1.3，也支持指定本机可执行文件。 |
-| `FIELDSENSE_E113_NC_REFERENCE` | `/home/tione/notebook/home/zhoushouxin/fieldsense-precision-20261125/profiles/fp32/nc/attempt.OaQczLUf/capture`，用于 NC 逐卡样本核对。 |
-| `FIELDSENSE_E113_C_PARENT` | `/home/tione/notebook/home/zhoushouxin/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt`。 |
+| `FIELDSENSE_HANDOFF_ROOT` | 开发机的 `<handoff-root>`，含 `train.py`、`source.tar`、`handoff/inputs/`。数据路径来自其中的清单。 |
+| `FIELDSENSE_E113_REFERENCE_ROOT` | `<workspace>/fieldsense-balance-20261202/long-balance/runs`。保留 T16 与 T17 的 `<trial>/8-<phase>/steps-rank-{0..7}.jsonl`。 |
+| `FIELDSENSE_E113_C_PARENT` | `<archive>/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt`。 |
+| `FIELDSENSE_E113_PYTHON` | 既有 `python3`。 |
+| `FIELDSENSE_NSYS` | 原启动器使用开发机的 Nsight Systems，也支持指定本机可执行文件。 |
 
-冻结模型源码提交为 `4c0f21fb2f4aed940721257c95293e0e7ba65691`，归档 SHA-256 为 `5a63d44d471861d14595a61f14ded3321691e2b62dc56a72b214bf327affa249`。C 父权重 SHA-256 为 `0b98085c71c2c08e47a725ba690aa3ac5f6a1132a679581fc8f7aa40d8e0d615`。冻结源码、数据、权重与大型 trace 由原归档提供。
+冻结模型源码提交为 `4c0f21fb2f4aed940721257c95293e0e7ba65691`，`source.tar` SHA-256 为 `5a63d44d471861d14595a61f14ded3321691e2b62dc56a72b214bf327affa249`。C 的父权重 SHA-256 为 `0b98085c71c2c08e47a725ba690aa3ac5f6a1132a679581fc8f7aa40d8e0d615`。启动时会校验归档和 C 父权重。分批计划在仓库内，模型源码归档、数据、checkpoint、逐卡记录和大型 trace 由原环境提供。
 
-## 检查输出
+## 编译 C 的 LayerNorm 扩展
 
-新采集写入 `runs/<phase>-<name>/`。`configs/` 保存历史原样快照，浏览运行参数可直接打开；复跑会为新输出路径重新生成 `profile.toml`。`profile-model.json` 记录参数量、精度和每步微批。NC 的 `same_rank_local_sample_ids_as_baseline` 应为 `true`；C 沿用历史采集设置，该项为 `null`。
-
-使用原始分析脚本从本次的 SQLite 与逐卡计时复算汇报口径。以下命令分析 `./run-baseline.sh nc original-nc` 生成的采集。
+在同一 PyTorch 2.11.0+cu128、CUDA 12.8 环境下编译一次，使用支持 CUDA 的 C++ 编译器与 Ninja。从仓库根目录运行。
 
 ```bash
-python3 -B runner/analysis/analyze_scaling_trace.py runs/nc-original-nc \
-  --model 130m --phase nc --steps 8 14 --out runs/nc-original-nc/analysis.json
+python_bin=${FIELDSENSE_E113_PYTHON:-python3}
+mkdir -p other-optimization/build-reverse-norm-v211
+CUDA_HOME=${CUDA_HOME:-/usr/local/cuda-12.8} TORCH_CUDA_ARCH_LIST=12.0 "$python_bin" -B \
+  other-optimization/reverse_norm_exact.py --build-dir other-optimization/build-reverse-norm-v211
 ```
 
-C 对应使用 `runs/c-original-c` 和 `--phase c`。历史仓库中的采集目录见[汇报数据](../evidence/historical-baseline.json)。
+编译结果位于 `other-optimization/build-reverse-norm-v211/e113_reverse_norm_exact.so`。Git 交付包含 C++/CUDA 源码，检出到新目录时按上面的命令编译。
+
+## 启动及检查
+
+```bash
+./run-baseline.sh nc baseline-nc
+./run-baseline.sh c baseline-c
+```
+
+每次使用新的名字。结果目录为 `other-optimization/captures/<phase>-<name>/`。其中：
+
+- `profile.toml` 记录本次生成的实际配置。`configs/` 中两份文件是原 Nsight 采集的配置快照，供阅读和比对。
+- `profile-model.json` 记录精度、参数量、微批结构和逐 rank 有序样本是否与 T16/T17 参考一致。原推荐采集每组核对了第 8–85 步的 624 个 rank-step。
+- `rank0.nsys-rep` 是 rank 0 的原始时间线。`steps-rank-*.jsonl` 记录八个 rank 的整步边界。`summary.json` 概括采集窗口，[汇报数据](../evidence/baseline-results.json)给出所选子窗口的计算结果和原始采集目录。
