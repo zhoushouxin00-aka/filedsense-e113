@@ -1,9 +1,9 @@
 {
   "nc": {
-    "capture": "/home/tione/notebook/home/zhoushouxin/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture",
-    "nsys_report": "/home/tione/notebook/home/zhoushouxin/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/rank0.nsys-rep",
-    "host": "VM-17-16-ubuntu",
-    "source_matrix": "/home/tione/notebook/home/zhoushouxin/fieldsense-balance-20261202/matrix20261202/matrix.json",
+    "capture": "<archive>/attempts/130m-nc-m128.Txxo6e/capture",
+    "nsys_report": "<archive>/attempts/130m-nc-m128.Txxo6e/capture/rank0.nsys-rep",
+    "host": "8gpu-host",
+    "source_matrix": "<archive>/matrix20261202/matrix.json",
     "model_parameter_count": 129664253,
     "data_fingerprint": "cd4a4763506d243d066333c406f0c3de037ab80a544c0175e7f00e68a23272bc",
     "ordered_samples_sha256": "b33265e56811fb1497540b7c0811d7af9a9249cecdd6dd027ef87358ad05a089",
@@ -59,10 +59,10 @@
     ]
   },
   "c": {
-    "capture": "/home/tione/notebook/home/zhoushouxin/fieldsense-scaling-20261201/attempts/130m-c-m32.7KOVLh/capture",
-    "nsys_report": "/home/tione/notebook/home/zhoushouxin/fieldsense-scaling-20261201/attempts/130m-c-m32.7KOVLh/capture/rank0.nsys-rep",
-    "host": "VM-17-16-ubuntu",
-    "source_matrix": "/home/tione/notebook/home/zhoushouxin/fieldsense-balance-20261202/matrix20261202/matrix.json",
+    "capture": "<archive>/attempts/130m-c-m32.7KOVLh/capture",
+    "nsys_report": "<archive>/attempts/130m-c-m32.7KOVLh/capture/rank0.nsys-rep",
+    "host": "8gpu-host",
+    "source_matrix": "<archive>/matrix20261202/matrix.json",
     "model_parameter_count": 129664253,
     "data_fingerprint": "8a212200c032aa84dd1f72ea93b846150d543ad8a2800473ebbfd242d300be41",
     "ordered_samples_sha256": "7ecd8d275dce55d070ab3a26607da4aa551da1d8b3bf513433a384c19019d9f8",

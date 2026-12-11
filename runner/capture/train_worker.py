@@ -8,7 +8,7 @@ import sys
 
 HANDOFF_ROOT = Path(os.environ.get(
     "FIELDSENSE_HANDOFF_ROOT",
-    "/home/tione/notebook/home/zhoushouxin/mlip/fieldsense/20261124",
+    Path(__file__).resolve().parents[2],
 )).resolve()
 SOURCE = Path(os.environ.get("FIELDSENSE_TRAINING_SOURCE", HANDOFF_ROOT / "source")).resolve()
 PRECISIONS = ("fp32", "tf32", "bf16")

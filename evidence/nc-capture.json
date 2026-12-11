@@ -6,7 +6,7 @@
   "steps": 8,
   "backend": "nsys",
   "c_parent": null,
-  "nsys_executable": "/home/tione/notebook/home/zhoushouxin/.local/nvidia/nsight-systems/2026.1.3.425/target-linux-x64/nsys",
+  "nsys_executable": "nsys (2026.1.3.425)",
   "profile_markers": "baseline-light",
   "model": {
     "depth": 16,
@@ -18,7 +18,7 @@
   },
   "microbatch_size": 128,
   "gradient_accumulation_steps": 1,
-  "baseline_inputs": "/home/tione/notebook/home/zhoushouxin/fieldsense-precision-20261125/profiles/fp32/nc/attempt.OaQczLUf/capture",
+  "baseline_inputs": "<archive>/profiles/fp32/nc/attempt.OaQczLUf/capture",
   "frozen_source_sha256": "5a63d44d471861d14595a61f14ded3321691e2b62dc56a72b214bf327affa249",
-  "hostname": "VM-17-16-ubuntu"
+  "hostname": "8gpu-host"
 }

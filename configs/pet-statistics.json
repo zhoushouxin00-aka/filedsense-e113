@@ -952,57 +952,57 @@
     "script_sha256": "d495f1b7240fda6d5c3168db3c2bcd92c68263dcf8c7ddaf4416dd2656048ef7",
     "allscaip_statistics_sha256": "5fdef7c2230b3e70738c1e7a64aae6f9f15e845fbaf4f78d626f1b68b50d5198",
     "train_files": {
-      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/aimd-from-PBE-1000-npt/train.aselmdb": {
+      "omat24/sub/train/aimd-from-PBE-1000-npt/train.aselmdb": {
         "size": 397492224,
         "mtime_ns": 1765239058000000000,
         "sha256": "ec55a38013eb2e7a60c3bed4a375e25e797730aa96ed5e7f00eef67c54f6e80b"
       },
-      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/aimd-from-PBE-1000-nvt/train.aselmdb": {
+      "omat24/sub/train/aimd-from-PBE-1000-nvt/train.aselmdb": {
         "size": 377532416,
         "mtime_ns": 1765240241000000000,
         "sha256": "acac5dae2b147f1193a0cfe0e32510272ade131c48ce7b9e45103babbaaa7bae"
       },
-      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/aimd-from-PBE-3000-npt/train.aselmdb": {
+      "omat24/sub/train/aimd-from-PBE-3000-npt/train.aselmdb": {
         "size": 348000256,
         "mtime_ns": 1765237046000000000,
         "sha256": "f9c9c2b8cf156192dd1a40e6cf2ccdf67c1b88ce410a29bfebee84640da68e68"
       },
-      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/aimd-from-PBE-3000-nvt/train.aselmdb": {
+      "omat24/sub/train/aimd-from-PBE-3000-nvt/train.aselmdb": {
         "size": 449531904,
         "mtime_ns": 1765236826000000000,
         "sha256": "c5b315b3170eee4e22e4748ab64ba6989cb220a731710f102baa7c2f9e6f77be"
       },
-      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-1000-subsampled/train.aselmdb": {
+      "omat24/sub/train/rattled-1000-subsampled/train.aselmdb": {
         "size": 133099520,
         "mtime_ns": 1765236512000000000,
         "sha256": "025aadc433b27394253ea14c3a7e432e7d05a2fb0a67793f4b34cfa8097d350b"
       },
-      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-1000/train.aselmdb": {
+      "omat24/sub/train/rattled-1000/train.aselmdb": {
         "size": 381587456,
         "mtime_ns": 1765237557000000000,
         "sha256": "cabe8f4f432377edfbecace94c6ec1ca5dda4291af2201187a5c384d98cf486c"
       },
-      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-300-subsampled/train.aselmdb": {
+      "omat24/sub/train/rattled-300-subsampled/train.aselmdb": {
         "size": 119259136,
         "mtime_ns": 1765237753000000000,
         "sha256": "945b7540af5a5a316443b84b29b09a0adc19ff45be0521d9c09792f1455b95df"
       },
-      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-300/train.aselmdb": {
+      "omat24/sub/train/rattled-300/train.aselmdb": {
         "size": 212717568,
         "mtime_ns": 1765236413000000000,
         "sha256": "452eeec438b74c324d3d992631058ef2d7f1004ee8ab1ad19969387f5eb034b8"
       },
-      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-500-subsampled/train.aselmdb": {
+      "omat24/sub/train/rattled-500-subsampled/train.aselmdb": {
         "size": 136032256,
         "mtime_ns": 1765237665000000000,
         "sha256": "8220c972dd8b01ef56d53ce987f194af93b787dc2a6de553346339a6fc8c184f"
       },
-      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-500/train.aselmdb": {
+      "omat24/sub/train/rattled-500/train.aselmdb": {
         "size": 233836544,
         "mtime_ns": 1765240477000000000,
         "sha256": "d9a70609682053173cd071df764c336fab7b1239921bd03ad1e07649cd2decf5"
       },
-      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-relax/train.aselmdb": {
+      "omat24/sub/train/rattled-relax/train.aselmdb": {
         "size": 201736192,
         "mtime_ns": 1765236210000000000,
         "sha256": "d7be82771964f04109b97619ff6d7010c79ce7b2c55b69c298b73eba4ed7e138"

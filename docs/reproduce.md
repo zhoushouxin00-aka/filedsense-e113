@@ -17,13 +17,13 @@
 
 历史环境为 Python 3.12、PyTorch 2.11.0+cu128、CUDA 12.8、Nsight Systems 2026.1。用空闲的同规格八卡节点运行，确保其本地 `/tmp` 有足够空间写 timeline 和 SQLite。节点的通信与进程调度使用原生配置。
 
-| 环境变量 | 默认路径或作用 |
+| 环境变量 | 说明 |
 | --- | --- |
-| `FIELDSENSE_HANDOFF_ROOT` | `/home/tione/notebook/home/zhoushouxin/mlip/fieldsense/20261124`。含 `train.py`、`source.tar` 与 `handoff/inputs/`，数据路径来自清单。 |
-| `FIELDSENSE_E113_PYTHON` | `/home/tione/notebook/share/checkpoint/pet/maoruicong/operations/p0109/runtime-a02/bin/python`。 |
-| `FIELDSENSE_NSYS` | 开发机的 Nsight Systems 2026.1.3，也支持指定本机可执行文件。 |
-| `FIELDSENSE_E113_NC_REFERENCE` | `/home/tione/notebook/home/zhoushouxin/fieldsense-precision-20261125/profiles/fp32/nc/attempt.OaQczLUf/capture`，用于 NC 逐卡样本核对。 |
-| `FIELDSENSE_E113_C_PARENT` | `/home/tione/notebook/home/zhoushouxin/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt`。 |
+| `FIELDSENSE_HANDOFF_ROOT` | 历史归档根目录（默认指向本仓库根目录）。含 `train.py`、`source/` 与 `handoff/inputs/`，数据路径来自清单。 |
+| `FIELDSENSE_E113_PYTHON` | 运行八卡采集的 Python 可执行文件路径（默认 `python3`）。 |
+| `FIELDSENSE_NSYS` | Nsight Systems 可执行文件路径（默认 `nsys`，历史采集使用 2026.1.3）。 |
+| `FIELDSENSE_E113_NC_REFERENCE` | NC 基准采集目录，包含 `steps-rank-0..7.jsonl`，用于 NC 逐卡样本核对。 |
+| `FIELDSENSE_E113_C_PARENT` | 同规模原始 NC 第 15 步的 EMA checkpoint（`step-00000015.pt`）。 |
 
 冻结模型源码提交为 `4c0f21fb2f4aed940721257c95293e0e7ba65691`，归档 SHA-256 为 `5a63d44d471861d14595a61f14ded3321691e2b62dc56a72b214bf327affa249`。C 父权重 SHA-256 为 `0b98085c71c2c08e47a725ba690aa3ac5f6a1132a679581fc8f7aa40d8e0d615`。冻结源码、数据、权重与大型 trace 由原归档提供。
 
