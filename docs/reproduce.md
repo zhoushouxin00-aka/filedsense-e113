@@ -9,8 +9,8 @@
 | 环境变量 | 默认取值或内容 |
 | --- | --- |
 | `FIELDSENSE_HANDOFF_ROOT` | 开发机的 `<handoff-root>`，含 `train.py`、`source.tar`、`handoff/inputs/`。数据路径来自其中的清单。 |
-| `FIELDSENSE_E113_REFERENCE_ROOT` | `<workspace>/fieldsense-balance-20261202/long-balance/runs`。保留 T16 与 T17 的 `<trial>/8-<phase>/steps-rank-{0..7}.jsonl`。 |
-| `FIELDSENSE_E113_C_PARENT` | `<archive>/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt`。 |
+| `FIELDSENSE_E113_REFERENCE_ROOT` | `<experiments>/fieldsense/fieldsense-balance-20261202/long-balance/runs`。保留 T16 与 T17 的 `<trial>/8-<phase>/steps-rank-{0..7}.jsonl`。 |
+| `FIELDSENSE_E113_C_PARENT` | `<experiments>/fieldsense/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt`。 |
 | `FIELDSENSE_E113_PYTHON` | 既有 `python3`。 |
 | `FIELDSENSE_NSYS` | 原启动器使用开发机的 Nsight Systems，也支持指定本机可执行文件。 |
 

@@ -6,6 +6,7 @@ import torch
 
 from ..reverse_neighborhood.ops import prepare_reverse
 from ..reverse_pair_norm.ops import LiveCudaPairPlan, PairPlan, _TORCH_COMMIT, _plain
+from ..shape_routes import record
 
 
 def build(directory):
@@ -44,6 +45,10 @@ def forward(edge, baseline, weight, bias, cutoff, plan, *, eps=1e-5):
                                              for value, version in zip(metadata, plan.versions, strict=True))):
         raise ValueError("Reverse pair metadata changed or does not match the edge rows")
     if _eligible(edge, baseline, weight, bias, cutoff, eps):
-        return torch.ops.e113_reverse_pair_forward.launch(
+        result = torch.ops.e113_reverse_pair_forward.launch(
             edge, baseline, weight, bias, cutoff, plan.reverse, plan.valid, plan.owners, eps)
+        record("reverse_pair_forward", "F", "custom_kernel", "paired_layer_norm",
+               (edge, baseline, weight, bias, cutoff, *metadata))
+        return result
+    record("reverse_pair_forward", "F", "native", "layout_guard", (edge, baseline, weight, bias, cutoff, *metadata))
     return native(edge, baseline, weight, bias, cutoff, plan.reverse, plan.valid, eps)

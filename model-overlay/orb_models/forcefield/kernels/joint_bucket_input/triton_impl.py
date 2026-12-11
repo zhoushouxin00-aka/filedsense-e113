@@ -4,6 +4,28 @@ import triton
 import triton.language as tl
 
 
+@triton.jit(do_not_specialize=("rows", "row_stride", "feature_stride"))
+def _copy_center_bits(center, output, rows, row_stride, feature_stride,
+                      FEATURES: tl.constexpr, BLOCK: tl.constexpr):
+    element = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
+    row, feature = element // FEATURES, element % FEATURES
+    valid = row < rows
+    source = center.to(tl.pointer_type(tl.int32)) + row * row_stride + feature * feature_stride
+    destination = output.to(tl.pointer_type(tl.int32)) + element
+    tl.store(destination, tl.load(source, valid, other=0), valid)
+
+
+def launch_center_copy(center):
+    rows, features = center.shape
+    output = center.new_empty((rows, features))
+    block = 512
+    _copy_center_bits[(triton.cdiv(output.numel(), block),)](
+        center, output, rows, *center.stride(), features, block,
+        num_warps=4,
+    )
+    return output
+
+
 @triton.jit
 def _read_part(pointer, token, col, active, block: tl.constexpr, width, s0, s1, s2,
                has_part: tl.constexpr):

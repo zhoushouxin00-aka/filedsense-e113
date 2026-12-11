@@ -1,9 +1,12 @@
 """Experimental FP32 RMSNorm scale gradient with the native reduction order."""
 
+from functools import cache
 import os
 from pathlib import Path
 
 import torch
+
+from ..shape_routes import record
 
 
 TORCH_COMMIT = "70d99e998b4955e0049d13a98d77ae1b14db1f45"
@@ -33,13 +36,12 @@ def _dense_fp32(tensor, device):
     )
 
 
-def _eligible_first_vjp(upstream, input, weight, inv_rms, columns):
+def _eligible_reduction(upstream, input, weight, inv_rms):
     width = input.shape[-1]
     device = input.device
     return (
         not torch.is_grad_enabled() and torch.version.git_version == TORCH_COMMIT
         and device.type == "cuda" and not torch.is_autocast_enabled("cuda")
-        and columns in (4, 8) and hasattr(torch.ops.e113_rms_norm_columns, "scale_gradient")
         and input.ndim in (2, 3) and width in (256, 1024)
         and 256 <= input.numel() // width <= 65536
         and all(_dense_fp32(tensor, device) for tensor in (upstream, input, weight, inv_rms))
@@ -48,20 +50,35 @@ def _eligible_first_vjp(upstream, input, weight, inv_rms, columns):
     )
 
 
+def _eligible_first_vjp(upstream, input, weight, inv_rms, columns):
+    return (columns in (4, 8) and hasattr(torch.ops.e113_rms_norm_columns, "scale_gradient")
+            and _eligible_reduction(upstream, input, weight, inv_rms))
+
+
 def _native_first_vjp(upstream, input, weight, inv_rms, needs_input, needs_weight):
     return torch.ops.aten._fused_rms_norm_backward.default(
         upstream, input, [input.shape[-1]], inv_rms, weight, [needs_input, needs_weight],
     )
 
 
-def _columns_first_vjp(upstream, input, weight, inv_rms, needs_input, columns):
+def _columns_first_vjp(upstream, input, weight, inv_rms, needs_input, columns, *, launch=None):
     dx = _native_first_vjp(upstream, input, weight, inv_rms, True, False)[0] if needs_input else None
-    scale_grad = torch.ops.e113_rms_norm_columns.scale_gradient(upstream, input, inv_rms, columns)
+    if launch is None:
+        launch = torch.ops.e113_rms_norm_columns.scale_gradient
+    scale_grad = launch(upstream, input, inv_rms, columns)
     return dx, scale_grad
 
 
-def first_vjp(upstream, input, weight, inv_rms, *, needs_input=True, needs_weight=True, columns=8):
-    """Use the candidate only for the pinned native first-order reduction regime."""
-    if needs_weight and _eligible_first_vjp(upstream, input, weight, inv_rms, columns):
-        return _columns_first_vjp(upstream, input, weight, inv_rms, needs_input, columns)
+def first_vjp(upstream, input, weight, inv_rms, *, needs_input=True, needs_weight=True, columns=8, site=None):
+    """Use the retained FP32 reduction when eligible."""
+    tensors = input, upstream, weight, inv_rms
+    requirements = needs_input, needs_weight, columns
+    route = "metadata_or_precision" if needs_weight else "weight_not_requested"
+    if needs_weight and columns in (4, 8) and _eligible_reduction(upstream, input, weight, inv_rms):
+        if hasattr(torch.ops.e113_rms_norm_columns, "scale_gradient"):
+            record("c_rms_terminal_columns", "B1", "custom_kernel", "retained_columns", tensors,
+                   context=requirements, site=site)
+            return _columns_first_vjp(upstream, input, weight, inv_rms, needs_input, columns)
+        route = "library_unavailable"
+    record("c_rms_terminal_columns", "B1", "native", route, tensors, context=requirements, site=site)
     return _native_first_vjp(upstream, input, weight, inv_rms, needs_input, needs_weight)

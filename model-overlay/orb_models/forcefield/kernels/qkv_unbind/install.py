@@ -11,6 +11,7 @@ import os
 import torch
 
 from ..integration import _tree
+from ..shape_routes import capture_site, observe_native_adjoint, record_forward_layout
 
 
 _ROUTE = "_e113_c_dense_qkv_unbind"
@@ -30,10 +31,23 @@ def split(owner, value, manual, *, phase="c", counts=None):
             and not torch.is_autocast_enabled(value.device.type)):
         if counts is not None:
             counts["active"] += 1
-        return value.unbind(0)
+        site = capture_site() if phase == "c" else None
+        origin = record_forward_layout("qkv_unbind", "custom_graph", "one_unbind", (value,), site=site)
+        views = value.unbind(0)
+        if site is not None:
+            observe_native_adjoint(views[0], "UnbindBackward0", "qkv_unbind", "aten_unbind",
+                                   ("projection",), site=site, context=(value.shape[1], value.shape[3], origin))
+        return views
     if counts is not None:
         counts["fallback"] += 1
-    return separate(value)
+    site = capture_site() if phase == "c" else None
+    origin = record_forward_layout("qkv_unbind", "native", "runtime_guard", (value,), site=site)
+    views = separate(value)
+    if site is not None:
+        for plane, view in zip(("query", "key", "value"), views, strict=True):
+            observe_native_adjoint(view, "SelectBackward0", "qkv_unbind", "aten_select",
+                                   ("projection",), site=site, context=(tuple(value.shape), plane, origin))
+    return views
 
 
 def candidate(function, *, phase="c"):

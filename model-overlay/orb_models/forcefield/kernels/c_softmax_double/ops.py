@@ -3,6 +3,7 @@
 from collections import Counter
 
 import torch
+from ..shape_routes import capture_site, record
 
 
 _TORCH_COMMIT = "70d99e998b4955e0049d13a98d77ae1b14db1f45"
@@ -81,6 +82,7 @@ def _joint_shape(probability):
 class _SoftmaxLineage:
     def __init__(self):
         self.higher_seen = False
+        self.audit_site = capture_site()
 
 
 class _FirstAdjoint(torch.autograd.Function):
@@ -90,6 +92,7 @@ class _FirstAdjoint(torch.autograd.Function):
         ctx.policy = policy
         ctx.lineage = lineage
         ctx.set_materialize_grads(False)
+        record("c_softmax", "B1", "native", "aten_adjoint", (grad, probability), site=lineage.audit_site)
         return native_adjoint(grad, probability)
 
     @staticmethod
@@ -100,6 +103,7 @@ class _FirstAdjoint(torch.autograd.Function):
         need_grad, need_probability = ctx.needs_input_grad[:2]
         policy = ctx.policy
         creating_graph = torch.is_grad_enabled()
+        site = ctx.lineage.audit_site
         if creating_graph:
             ctx.lineage.higher_seen = True
         width = probability.shape[-1]
@@ -112,12 +116,19 @@ class _FirstAdjoint(torch.autograd.Function):
 
             grad_result, probability_result = launch_joint(grad, probability, direction)
             policy.counts["cuda_joint", width] += 1
+            record("c_softmax_probability", "B2", "custom_kernel", "joint_adjoint",
+                   (grad, probability, direction), site=site)
             return grad_result, probability_result, None, None
         grad_result = native_adjoint(direction, probability) if need_grad else None
+        if need_grad:
+            record("c_softmax_upstream", "B2", "native", "aten_adjoint", (grad, probability, direction),
+                   site=site)
         probability_result = None
         if need_probability:
             if creating_graph:
                 policy.counts["higher_native", width] += 1
+                record("c_softmax_probability", "B2", "native", "higher_order", (grad, probability, direction),
+                       site=site)
                 probability_result = native_probability_adjoint(
                     grad, probability, direction
                 )
@@ -125,29 +136,56 @@ class _FirstAdjoint(torch.autograd.Function):
                 # An earlier create_graph=True application can be traversed
                 # again by a terminal third derivative with grad mode disabled.
                 policy.counts["higher_reentry_native", width] += 1
+                record("c_softmax_probability", "B2", "native", "higher_reentry", (grad, probability, direction),
+                       site=site)
                 probability_result = native_probability_adjoint(
                     grad, probability, direction
                 )
             elif policy.mode == "cuda" and _cuda_row_layout(
                 probability, grad, direction
             ):
-                from .rows import launch_probability_adjoint
+                if policy.tiled_rows:
+                    from .rows_tiled import launch_probability_adjoint
 
-                policy.counts["cuda_fused", width] += 1
+                    counter, implementation = "cuda_tiled", "tiled_rows"
+                else:
+                    from .rows import launch_probability_adjoint
+
+                    counter, implementation = "cuda_fused", "fused_rows"
+                policy.counts[counter, width] += 1
+                record("c_softmax_probability", "B2", "custom_kernel", implementation,
+                       (grad, probability, direction), site=site)
                 probability_result = launch_probability_adjoint(
                     grad, probability, direction
                 )
+            elif policy.general_rows and probability.is_cuda:
+                from .general_rows import eligible, launch_probability_adjoint
+
+                if eligible(grad, probability, direction):
+                    policy.counts["cuda_general", width] += 1
+                    record("c_softmax_probability", "B2", "custom_kernel", "general_rows",
+                           (grad, probability, direction), site=site)
+                    probability_result = launch_probability_adjoint(grad, probability, direction)
+                else:
+                    policy.counts["native_probability", width] += 1
+                    record("c_softmax_probability", "B2", "native", "general_rows_layout",
+                           (grad, probability, direction), site=site)
+                    probability_result = native_probability_adjoint(grad, probability, direction)
             elif (
                 policy.mode == "emulate"
                 and probability.device.type == "cpu"
                 and 32 <= width < 128
             ):
                 policy.counts["cpu_emulated_cuda_tree", width] += 1
+                record("c_softmax_probability", "B2", "custom_graph", "emulated_rows", (grad, probability, direction),
+                       site=site)
                 probability_result = emulate_probability_adjoint(
                     grad, probability, direction
                 )
             else:
                 policy.counts["native_probability", width] += 1
+                record("c_softmax_probability", "B2", "native", "layout_or_mode", (grad, probability, direction),
+                       site=site)
                 probability_result = native_probability_adjoint(
                     grad, probability, direction
                 )
@@ -159,6 +197,7 @@ class _FirstAdjoint(torch.autograd.Function):
 class _Softmax(torch.autograd.Function):
     @staticmethod
     def forward(ctx, logits, policy):
+        record("c_softmax", "F", "native", "aten_softmax", (logits,))
         probability = torch.ops.aten._softmax.default(logits, -1, False)
         ctx.save_for_backward(probability)
         ctx.policy = policy
@@ -175,23 +214,29 @@ class _Softmax(torch.autograd.Function):
         if torch.is_grad_enabled():
             if ctx.lineage.higher_seen:
                 ctx.policy.counts["higher_softmax_native", width] += 1
+                record("c_softmax", "B1", "native", "higher_order", (grad, probability),
+                       site=ctx.lineage.audit_site)
                 return native_adjoint(grad, probability), None
             ctx.policy.counts["native_b1", width] += 1
             return _FirstAdjoint.apply(grad, probability, ctx.policy, ctx.lineage), None
         ctx.policy.counts["native_direct_b2", width] += 1
+        record("c_softmax", "B1", "native", "aten_terminal_adjoint", (grad, probability),
+               site=ctx.lineage.audit_site)
         return native_adjoint(grad, probability), None
 
 
 class SoftmaxExperiment:
-    def __init__(self, mode, *, record_layout=False, joint_rows=False):
+    def __init__(self, mode, *, record_layout=False, joint_rows=False, general_rows=False, tiled_rows=False):
         if mode not in {"native", "emulate", "cuda"}:
             raise ValueError("Choose native, emulate or cuda")
-        if joint_rows and mode != "cuda":
-            raise ValueError("The joint row kernel requires CUDA mode")
+        if (joint_rows or general_rows or tiled_rows) and mode != "cuda":
+            raise ValueError("The selected row kernels require CUDA mode")
         self.mode = mode
         self.counts = Counter()
         self.record_layout = record_layout
         self.joint_rows = joint_rows
+        self.general_rows = general_rows
+        self.tiled_rows = tiled_rows
         self.layouts = Counter()
 
     def __call__(self, logits):
@@ -199,11 +244,12 @@ class SoftmaxExperiment:
             type(logits) is not torch.Tensor
             or logits.ndim != 4
             or logits.dtype != torch.float32
-            or not 32 <= logits.shape[-1] < 128
+            or (not self.general_rows and not 32 <= logits.shape[-1] < 128)
             or not logits.is_contiguous()
             or torch.is_autocast_enabled(logits.device.type)
         ):
             self.counts["stock_forward_fallback", None] += 1
+            record("c_softmax", "F", "native", "runtime_guard", (logits,))
             return logits.softmax(-1)
         return _Softmax.apply(logits, self)
 

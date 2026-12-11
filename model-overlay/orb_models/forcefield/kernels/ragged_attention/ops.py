@@ -5,6 +5,8 @@ from importlib.util import find_spec
 import torch
 from torch.nn.functional import scaled_dot_product_attention
 
+from ..shape_routes import record
+
 _HAS_TRITON = find_spec("triton") is not None
 
 
@@ -116,10 +118,12 @@ class _DenseSdpaCompactAdjoint(torch.autograd.Function):
         if (width > 64 or optimized and width == 64) and torch.backends.cuda.mem_efficient_sdp_enabled():
             from .triton_dense_sdpa_adjoint import native_forward_with_state
 
+            record("nc_dense_attention", "F", "native", "efficient_sdpa_with_state", (qkv, bias))
             output, normalizer = native_forward_with_state(qkv, bias)
             ctx.save_for_backward(qkv, bias, padding, live, lengths, offsets, row_ids, output, normalizer)
             return output
         ctx.save_for_backward(qkv, bias, padding, live, lengths, offsets, row_ids)
+        record("nc_dense_attention", "F", "native", "dense_sdpa", (qkv, bias))
         return _dense_sdpa(qkv, bias)
 
     @staticmethod
@@ -127,12 +131,15 @@ class _DenseSdpaCompactAdjoint(torch.autograd.Function):
         if upstream is None:
             return (None,) * 8
         qkv, bias, padding, live, lengths, offsets, row_ids, *state = ctx.saved_tensors
+        operands = (qkv, bias, padding, upstream, lengths)
         if torch.is_grad_enabled():
             compact = qkv.index_select(0, live)
             selected = upstream.reshape(-1, 8, 32).index_select(0, live)
             if bias.size(-1) <= 64:
+                record("nc_dense_attention", "B1", "custom_kernel", "compact_autograd_vjp", operands)
                 dq, db, dp = _FirstAdjoint.apply(compact, bias, padding, selected, lengths, offsets, row_ids)
             else:
+                record("nc_dense_attention", "B1", "native", "compact_higher_ad_eager", operands)
                 operands = tuple(t if t.requires_grad else t.detach().requires_grad_()
                                  for t in (compact, bias, padding))
                 result = native_compact_attention(*operands, lengths)
@@ -141,17 +148,20 @@ class _DenseSdpaCompactAdjoint(torch.autograd.Function):
         elif bias.size(-1) > 64:
             from .triton_dense_sdpa_adjoint import wide_first_vjp
 
+            record("nc_dense_attention", "B1", "custom_kernel", "wide_sdpa_vjp", operands)
             dq, db, dp = wide_first_vjp(qkv, bias, padding, upstream, lengths, state=state,
                                         needs_bias=ctx.needs_input_grad[1], needs_pad=ctx.needs_input_grad[2])
         elif ctx.optimized:
             from .triton_dense_sdpa_adjoint import first_vjp
 
+            record("nc_dense_attention", "B1", "custom_kernel", "sdpa_vjp_with_state", operands)
             dq, db, dp = first_vjp(qkv, bias, padding, upstream, lengths,
                                    state=state or None, warps=4,
                                    needs_bias=ctx.needs_input_grad[1], needs_pad=ctx.needs_input_grad[2])
         else:
             from .triton_backward import first_vjp
 
+            record("nc_dense_attention", "B1", "custom_kernel", "dense_replay_vjp", operands)
             dq, db, dp = first_vjp(qkv, bias, padding, upstream.contiguous(),
                                    _groups(lengths, offsets, row_ids, bias.shape[-1]),
                                    key_bias_only=True, dense=True)

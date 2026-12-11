@@ -1,14 +1,19 @@
 """Autograd for the E113 reverse neighborhood's masked linear feature map."""
 
+from contextvars import ContextVar
 from importlib.util import find_spec
 
 import torch
 
 from ..reverse_edge_pack.ops import _eligible_tensor
 from ..reverse_edge_pack_op import reverse_edge_pack, reverse_edge_pack_backward
+from ..shape_routes import capture_site, record
 
 
 _HAS_TRITON = find_spec("triton") is not None
+# Only the C _Prepare node supplies an origin. NC also calls the transpose
+# entry points directly from its reverse-pair adjoints.
+_transpose_origin = ContextVar("e113_reverse_neighborhood_transpose_origin", default=None)
 
 
 def native_prepare(edges, baseline, cutoff, reverse, valid, *, verified=False):
@@ -29,7 +34,10 @@ def _native_transpose(packed, residual, cutoff, reverse, valid):
         contribution = reverse_edge_pack_backward(packed, reverse, valid, verified=True)
         if residual is not None:
             contribution = contribution + residual
-    return torch.where((cutoff > 0)[:, None], contribution, 0.0)
+    result = torch.where((cutoff > 0)[:, None], contribution, 0.0)
+    record("reverse_neighborhood", "B1", "native", "eager_transpose_mask",
+           (packed, residual, cutoff, reverse, valid), site=_transpose_origin.get())
+    return result
 
 
 class _Transpose(torch.autograd.Function):
@@ -37,9 +45,13 @@ class _Transpose(torch.autograd.Function):
     def forward(ctx, packed, residual, cutoff, reverse, valid):
         ctx.set_materialize_grads(False)
         ctx.save_for_backward(cutoff, reverse, valid)
+        ctx.audit_site = _transpose_origin.get()
         from .triton_impl import transpose
 
-        return transpose(packed, residual, cutoff, reverse, valid)
+        result = transpose(packed, residual, cutoff, reverse, valid)
+        record("reverse_neighborhood", "B1", "custom_kernel", "triton_transpose",
+               (packed, residual, cutoff, reverse, valid), site=ctx.audit_site)
+        return result
 
     @staticmethod
     def backward(ctx, direction):
@@ -51,12 +63,16 @@ class _Transpose(torch.autograd.Function):
             masked = torch.where((cutoff > 0)[:, None], direction, 0.0)
             packed = reverse_edge_pack(masked, reverse, valid, verified=True) if needs_pack else None
             residual = masked if needs_residual else None
+            record("reverse_neighborhood", "B2", "native", "eager_mask_pack", (direction, cutoff, reverse, valid),
+                   context=(needs_pack, needs_residual), site=ctx.audit_site)
         else:
             from .triton_impl import prepare
 
             packed, residual = prepare(
                 direction, None, cutoff, reverse, valid, write_packed=needs_pack, write_residual=needs_residual,
             )
+            record("reverse_neighborhood", "B2", "custom_kernel", "triton_prepare", (direction, cutoff, reverse, valid),
+                   context=(needs_pack, needs_residual), site=ctx.audit_site)
         return packed, residual, None, None, None
 
 
@@ -65,19 +81,30 @@ class _Prepare(torch.autograd.Function):
     def forward(ctx, edges, baseline, cutoff, reverse, valid):
         ctx.set_materialize_grads(False)
         ctx.save_for_backward(cutoff, reverse, valid)
+        ctx.audit_site = capture_site(phase="c")
         from .triton_impl import prepare
 
-        return prepare(edges, baseline, cutoff, reverse, valid)
+        result = prepare(edges, baseline, cutoff, reverse, valid)
+        record("reverse_neighborhood", "F", "custom_kernel", "triton_prepare", (edges, baseline, cutoff, reverse, valid))
+        return result
 
     @staticmethod
     def backward(ctx, packed, residual):
         if not ctx.needs_input_grad[0] or packed is None and residual is None:
             return None, residual, None, None, None
         cutoff, reverse, valid = ctx.saved_tensors
-        if all(value is None or _plain(value, cutoff.device) for value in (packed, residual)):
-            edge_grad = _Transpose.apply(packed, residual, cutoff, reverse, valid)
-        else:
-            edge_grad = _native_transpose(packed, residual, cutoff, reverse, valid)
+        site = ctx.audit_site
+        if site is None and capture_site(phase="c") is not None:
+            site = ()
+        token = _transpose_origin.set(site) if site is not None else None
+        try:
+            if all(value is None or _plain(value, cutoff.device) for value in (packed, residual)):
+                edge_grad = _Transpose.apply(packed, residual, cutoff, reverse, valid)
+            else:
+                edge_grad = _native_transpose(packed, residual, cutoff, reverse, valid)
+        finally:
+            if token is not None:
+                _transpose_origin.reset(token)
         return edge_grad, residual, None, None, None
 
 
@@ -89,4 +116,7 @@ def prepare_reverse(edges, baseline, cutoff, reverse, valid, *, verified=False):
             and _plain(cutoff, edges.device) and cutoff.is_contiguous() and cutoff.shape == edges.shape[:1]
             and not torch.is_autocast_enabled("cuda")):
         return _Prepare.apply(edges, baseline, cutoff, reverse, valid)
-    return native_prepare(edges, baseline, cutoff, reverse, valid, verified=verified)
+    result = native_prepare(edges, baseline, cutoff, reverse, valid, verified=verified)
+    record("reverse_neighborhood", "F", "native", "eager_mask_pack", (edges, baseline, cutoff, reverse, valid),
+           context=(verified,))
+    return result

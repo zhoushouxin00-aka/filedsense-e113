@@ -125,7 +125,7 @@ resume = "never"
 init_timeout_seconds = 300
 
 [runtime]
-output_dir = "<workspace>/fieldsense-balance-20261202/other-optimization/captures/nc-compare-nsys-core/nc"
+output_dir = "<experiments>/fieldsense/fieldsense-balance-20261202/other-optimization/captures/nc-compare-nsys-core/nc"
 seed = 42
 epochs = 100
 max_steps = 0

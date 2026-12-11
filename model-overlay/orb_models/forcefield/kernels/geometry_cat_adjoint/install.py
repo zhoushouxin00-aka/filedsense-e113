@@ -11,7 +11,8 @@ import os
 import torch
 
 from ..final_edge_tail.install import _ROUTE as _FINAL_EDGE, _compile, _same_body
-from ..integration import _reverse_mask_branch, _tree
+from ..integration import _add_operator_sites, _reverse_mask_branch, _tree
+from ..shape_routes import capture_site, operator_site, restore_site
 from .ops import _GeometryCat, geometry_cat
 
 
@@ -63,7 +64,12 @@ def _patched_tree(function):
 def _route(processor, initial, messages, *, counts=None):
     if (processor.training and processor.recipe == "pet" and processor.sequence == "SFR-DFR"
             and processor.attention_kernel == "math" and processor.num_gnn_blocks == 16):
-        result = geometry_cat(initial, messages)
+        origin = capture_site()
+        if origin and origin[-1] is None:
+            with restore_site((*origin[:-1], "G")):
+                result = geometry_cat(initial, messages)
+        else:
+            result = geometry_cat(initial, messages)
     else:
         result = torch.cat((initial, messages), dim=-1)
     if counts is not None:
@@ -72,7 +78,7 @@ def _route(processor, initial, messages, *, counts=None):
     return result
 
 
-def install(phase, *, report=False):
+def install(phase, *, report=False, shape_sites=False):
     """Enable geometry input sharing in a C worker, retaining any active wrappers."""
     from orb_models.forcefield.local_recipe_processor import LocalRecipeProcessor
 
@@ -82,9 +88,13 @@ def install(phase, *, report=False):
     if _ROUTE in raw.__globals__:
         raise RuntimeError("Geometry input adjoints are already installed")
     tree, first = _patched_tree(raw)
+    if shape_sites:
+        _add_operator_sites(tree)
     code = _compile(raw, tree, first)
     counts = Counter() if report else None
     raw.__globals__[_ROUTE] = partial(_route, counts=counts) if report else _route
+    if shape_sites:
+        raw.__globals__["_e113_operator_site"] = operator_site
     raw.__code__ = code
     if report:
         owner = os.getpid()

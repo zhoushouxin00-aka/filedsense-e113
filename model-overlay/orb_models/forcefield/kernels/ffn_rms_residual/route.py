@@ -100,7 +100,7 @@ def _eligible(module, value, forward):
     weight = norm.weight
     return (module.training and norm.training and torch.is_grad_enabled()
             and type(value) is torch.Tensor and value.is_cuda and value.ndim == 2
-            and 65536 < value.shape[0] <= 131072 and value.shape[1] == _WIDTH
+            and 256 <= value.shape[0] <= 524288 and value.shape[1] == _WIDTH
             and value.requires_grad and _dense(value, value.device)
             and weight is not None and weight.requires_grad and weight.shape == (_WIDTH,)
             and _dense(weight, value.device) and tuple(norm.normalized_shape) == (_WIDTH,)

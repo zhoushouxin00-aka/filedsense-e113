@@ -5,6 +5,8 @@ from importlib.util import find_spec
 
 import torch
 
+from ..shape_routes import capture_site, enabled, record, restore_site
+
 
 _HAS_TRITON = find_spec("triton") is not None
 _INDEX_LIMIT = 2**31
@@ -148,10 +150,15 @@ def _pack(projected_centers: torch.Tensor, edges: torch.Tensor,
 def _unpack(grad_packed: torch.Tensor, edge_ids: torch.Tensor, positions: torch.Tensor,
             slot_to_edge: torch.Tensor, edge_to_slot: torch.Tensor,
             num_edges: int) -> tuple[torch.Tensor, torch.Tensor]:
+    tensors = grad_packed, edge_ids, positions
     if _HAS_TRITON and grad_packed.is_cuda and _supported_unpack(grad_packed, num_edges):
         from .triton_impl import launch_unpack
 
-        return launch_unpack(grad_packed, edge_to_slot, num_edges)
+        gradients = launch_unpack(grad_packed, edge_to_slot, num_edges)
+        record("attention_pack", "B1", "custom_kernel", "unpack_verified", tensors, context=(num_edges,))
+        return gradients
+    reason = "gradient_layout" if grad_packed.is_cuda and _HAS_TRITON else "backend"
+    record("attention_pack", "B1", "native", reason, tensors, context=(num_edges,))
     return _native_transpose(grad_packed, edge_ids, positions, num_edges)
 
 
@@ -170,13 +177,18 @@ def _fake_unpack(grad_packed, edge_ids, positions, slot_to_edge, edge_to_slot, n
 def _setup_pack(ctx, inputs, output):
     ctx.save_for_backward(*inputs[2:6])
     ctx.num_edges = inputs[1].shape[0]
+    ctx.audit_site = capture_site()
     ctx.set_materialize_grads(False)
 
 
 def _pack_backward(ctx, grad_packed):
     if grad_packed is None or not any(ctx.needs_input_grad[:2]):
         return (None,) * 7
-    center_grad, edge_grad = _unpack(grad_packed, *ctx.saved_tensors, ctx.num_edges)
+    if ctx.audit_site is None:
+        center_grad, edge_grad = _unpack(grad_packed, *ctx.saved_tensors, ctx.num_edges)
+    else:
+        with restore_site(ctx.audit_site):
+            center_grad, edge_grad = _unpack(grad_packed, *ctx.saved_tensors, ctx.num_edges)
     return center_grad, edge_grad, None, None, None, None, None
 
 
@@ -185,22 +197,35 @@ def _setup_unpack(ctx, inputs, output):
     ctx.save_for_backward(*indices)
     ctx.rows, ctx.width, ctx.features = grad_packed.shape
     ctx.num_edges = num_edges
+    ctx.audit_site = capture_site()
     ctx.set_materialize_grads(False)
 
 
 def _unpack_backward(ctx, grad_centers, grad_edges):
     if (grad_centers is None and grad_edges is None) or not ctx.needs_input_grad[0]:
         return (None,) * 6
+    original = grad_centers, grad_edges
     if grad_centers is None:
         grad_centers = grad_edges.new_zeros((ctx.rows, ctx.features))
     if grad_edges is None:
         grad_edges = grad_centers.new_zeros((ctx.num_edges, ctx.features))
     edge_ids, positions, slot_to_edge, edge_to_slot = ctx.saved_tensors
+    tensors = *original, edge_ids, positions
+    shape = ctx.rows, ctx.width, ctx.features, ctx.num_edges
     if torch.is_grad_enabled():
         grad_packed = native_attention_pack(grad_centers, grad_edges, edge_ids, positions, ctx.width)
+        record("attention_pack", "B2", "native", "higher_order", tensors, context=shape, site=ctx.audit_site)
     else:
         grad_packed = _pack(grad_centers, grad_edges, edge_ids, positions, slot_to_edge,
                             edge_to_slot, ctx.width)
+        if enabled():
+            if not _HAS_TRITON or not grad_edges.is_cuda:
+                record("attention_pack", "B2", "native", "backend", tensors, context=shape, site=ctx.audit_site)
+            elif not _supported_matrices(grad_centers, grad_edges, ctx.width, allow_strided=True):
+                record("attention_pack", "B2", "native", "direction_layout", tensors, context=shape, site=ctx.audit_site)
+            else:
+                record("attention_pack", "B2", "custom_kernel", "repack_verified", tensors, context=shape,
+                       site=ctx.audit_site)
     return grad_packed, None, None, None, None, None
 
 
@@ -210,9 +235,21 @@ _unpack.register_autograd(_unpack_backward, setup_context=_setup_unpack)
 
 def attention_pack(projected_centers, edges, edge_ids, positions, width, *, plan=None):
     """Pack tokens using a current producer plan or the native expression."""
-    if (type(plan) is AttentionPackPlan and _supported_matrices(projected_centers, edges, width)
-            and plan.edge_ids.device == edges.device
-            and plan._matches(len(projected_centers), width, len(edges), edge_ids, positions)):
+    tensors = projected_centers, edges, edge_ids, positions
+    if type(plan) is not AttentionPackPlan:
+        reason = "plan_unavailable"
+    elif not _supported_matrices(projected_centers, edges, width):
+        reason = "tensor_layout"
+    elif (plan.edge_ids.device != edges.device
+          or not plan._matches(len(projected_centers), width, len(edges), edge_ids, positions)):
+        reason = "plan_mismatch"
+    else:
         plan._make_maps_available()
-        return _pack(projected_centers, edges, edge_ids, positions, plan.slot_to_edge, plan.edge_to_slot, width)
+        output = _pack(projected_centers, edges, edge_ids, positions, plan.slot_to_edge, plan.edge_to_slot, width)
+        if edges.is_cuda and _HAS_TRITON:
+            record("attention_pack", "F", "custom_kernel", "pack_verified", tensors, context=(width,))
+        else:
+            record("attention_pack", "F", "native", "backend", tensors, context=(width,))
+        return output
+    record("attention_pack", "F", "native", reason, tensors, context=(width,))
     return native_attention_pack(projected_centers, edges, edge_ids, positions, width)

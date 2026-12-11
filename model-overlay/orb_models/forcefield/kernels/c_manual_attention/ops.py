@@ -1,9 +1,12 @@
 """A staged strict-FP32 attention prototype with explicit double backward."""
 
 from importlib.util import find_spec
+from functools import partial
 import math
 
 import torch
+
+from ..shape_routes import capture_site, enabled, record
 
 
 _HAS_TRITON = find_spec("triton") is not None
@@ -146,7 +149,9 @@ def _pack_qkv(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor
                                              and not x.is_neg() for x in (q, k, v))):
         from .triton_impl import launch_qkv
 
+        record("c_attention_qkv_pack", "F", "custom_kernel", "pack_interleaved_qkv", (q, k, v))
         return launch_qkv(q, k, v)
+    record("c_attention_qkv_pack", "F", "native", "stack_layout_guard", (q, k, v))
     return torch.stack((q, k, v))
 
 
@@ -155,13 +160,28 @@ def _fake_pack_qkv(q, k, v):
     return q.new_empty((3, *q.shape))
 
 
+def _setup_qkv_site(ctx, inputs, output):
+    ctx.audit_site = capture_site()
+
+
+def _record_pack_second(grad_inputs, grad_outputs, *, site):
+    record("c_attention_qkv_pack", "B2", "native", "unbind_adjoint",
+           (*grad_inputs, *grad_outputs), site=site)
+
+
 def _qkv_backward(ctx, packed_grad):
     if packed_grad is None:
         return None, None, None
-    return tuple(packed_grad.unbind(0))
+    site = ctx.audit_site
+    record("c_attention_qkv_pack", "B1", "native", "unbind_views", (packed_grad,),
+           context=(torch.is_grad_enabled(),), site=site)
+    views = packed_grad.unbind(0)
+    if enabled() and views[0].grad_fn is not None:
+        views[0].grad_fn.register_hook(partial(_record_pack_second, site=site))
+    return views
 
 
-_pack_qkv.register_autograd(_qkv_backward)
+_pack_qkv.register_autograd(_qkv_backward, setup_context=_setup_qkv_site)
 
 
 def weighted_softmax(scores, bias, divisor):

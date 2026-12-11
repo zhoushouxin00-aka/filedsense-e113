@@ -182,7 +182,7 @@ bool aligned_fp32(const at::Tensor& value, const at::Device& device) {
 
 bool eligible_projected(const at::Tensor& projected) {
   if (!projected.is_cuda() || projected.dim() != 2 || projected.size(1) != kWidth ||
-      projected.size(0) < 65536 || projected.size(0) > 131072 ||
+      projected.size(0) < 1024 || projected.size(0) > 524288 ||
       !aligned_fp32(projected, projected.device())) {
     return false;
   }

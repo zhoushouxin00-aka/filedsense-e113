@@ -3,12 +3,18 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAException.h>
 
+#ifdef E113_REVERSE_NORM_ROW_EXPERIMENT
+#include <cstdint>
+#include <limits>
+#include <torch/library.h>
+#endif
+
 namespace {
 constexpr int kWidth = 512;
 constexpr int kWarp = 32;
 constexpr int kVector = 4;
 constexpr int kVectorTurns = kWidth / (kWarp * kVector);
-constexpr int kWarps = 8;
+constexpr int kIncumbentWarps = 8;
 constexpr float kInvWidth = 1.0f / kWidth;
 constexpr unsigned kWarpMask = 0xffffffff;
 
@@ -75,6 +81,7 @@ __device__ void finish_element(float x, float grad, float weight, float weighted
   dw = __fmul_rn(grad, __fmul_rn(__fmul_rn(rstd, kInvWidth), projected));
 }
 
+template <int Warps, bool InlinePowers>
 __global__ void reduce_and_finish_reverse_layer_norm(
     const float4* __restrict__ input,
     const float4* __restrict__ gradient,
@@ -88,14 +95,15 @@ __global__ void reduce_and_finish_reverse_layer_norm(
     float4* __restrict__ grad_result,
     float4* __restrict__ weight_terms,
     int rows) {
-  const int row = blockIdx.x * kWarps + threadIdx.y;
+  const int row = blockIdx.x * Warps + threadIdx.y;
   if (row >= rows) return;
   const int row_base = row * (kWidth / kVector);
   const int lane = threadIdx.x;
   const float center = mean[row];
-  const float r_squared = squared[row];
-  const float r_cubed = cubed[row];
   const float inv = rstd[row];
+  // Pinned ATen uses r*r and (r*r)*r for these two float32 powers.
+  const float r_squared = InlinePowers ? __fmul_rn(inv, inv) : squared[row];
+  const float r_cubed = InlinePowers ? __fmul_rn(r_squared, inv) : cubed[row];
   Float4Sum weighted_sum, centered_weighted_sum, incoming_sum, centered_incoming_sum, product_sum;
 
   #pragma unroll
@@ -140,9 +148,9 @@ __global__ void reduce_and_finish_reverse_layer_norm(
     weight_terms[i] = dw;
   }
 }
-} // namespace
 
-std::tuple<at::Tensor, at::Tensor, at::Tensor> reduce_reverse_layer_norm_rows_cuda(
+template <int Warps, bool InlinePowers = false>
+std::tuple<at::Tensor, at::Tensor, at::Tensor> launch_rows(
     const at::Tensor& input,
     const at::Tensor& grad,
     const at::Tensor& weight,
@@ -157,15 +165,76 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> reduce_reverse_layer_norm_rows_cu
   auto weight_terms = at::empty_like(input);
   const int rows = input.size(0);
   const auto stream = at::cuda::getCurrentCUDAStream(input.get_device());
-  reduce_and_finish_reverse_layer_norm<<<(rows + kWarps - 1) / kWarps, dim3(kWarp, kWarps), 0, stream>>>(
+  const int blocks = (rows + Warps - 1) / Warps;
+  reduce_and_finish_reverse_layer_norm<Warps, InlinePowers><<<blocks, dim3(kWarp, Warps), 0, stream>>>(
       reinterpret_cast<const float4*>(input.const_data_ptr<float>()),
       reinterpret_cast<const float4*>(grad.const_data_ptr<float>()),
       reinterpret_cast<const float4*>(weight.const_data_ptr<float>()),
       reinterpret_cast<const float4*>(incoming.const_data_ptr<float>()),
-      mean.const_data_ptr<float>(), rstd.const_data_ptr<float>(), squared.const_data_ptr<float>(),
-      cubed.const_data_ptr<float>(), reinterpret_cast<float4*>(dx.mutable_data_ptr<float>()),
+      mean.const_data_ptr<float>(), rstd.const_data_ptr<float>(),
+      InlinePowers ? nullptr : squared.const_data_ptr<float>(),
+      InlinePowers ? nullptr : cubed.const_data_ptr<float>(),
+      reinterpret_cast<float4*>(dx.mutable_data_ptr<float>()),
       reinterpret_cast<float4*>(dg.mutable_data_ptr<float>()),
       reinterpret_cast<float4*>(weight_terms.mutable_data_ptr<float>()), rows);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return {dx, dg, weight_terms.sum(0)};
 }
+
+#ifdef E113_REVERSE_NORM_ROW_EXPERIMENT
+template <int Warps>
+std::tuple<at::Tensor, at::Tensor, at::Tensor> trial_geometry(
+    const at::Tensor& input, const at::Tensor& grad, const at::Tensor& weight, const at::Tensor& incoming,
+    const at::Tensor& mean, const at::Tensor& rstd, bool inline_powers) {
+  if (inline_powers) {
+    return launch_rows<Warps, true>(input, grad, weight, incoming, mean, rstd, {}, {});
+  }
+  const auto squared = rstd.pow(2);
+  const auto cubed = rstd.pow(3);
+  return launch_rows<Warps>(input, grad, weight, incoming, mean, rstd, squared, cubed);
+}
+
+std::tuple<at::Tensor, at::Tensor, at::Tensor> trial(
+    const at::Tensor& input, const at::Tensor& grad, const at::Tensor& weight, const at::Tensor& incoming,
+    const at::Tensor& mean, const at::Tensor& rstd, int64_t warps, bool inline_powers) {
+  const auto dense = [&input](const at::Tensor& t) {
+    return t.is_cuda() && t.device() == input.device() && t.scalar_type() == at::kFloat &&
+        t.layout() == at::kStrided && t.is_contiguous() && !t.is_neg() && !t.is_conj() &&
+        !t._is_zerotensor() && reinterpret_cast<std::uintptr_t>(t.const_data_ptr<float>()) % 16 == 0;
+  };
+  TORCH_CHECK(dense(input) && dense(grad) && dense(weight) && dense(incoming) && dense(mean) && dense(rstd),
+              "Expected contiguous aligned CUDA FP32 operands");
+  TORCH_CHECK(input.dim() == 2 && input.size(1) == kWidth && input.size(0) >= 32 &&
+              input.numel() <= std::numeric_limits<int32_t>::max() &&
+              grad.sizes() == input.sizes() && incoming.sizes() == input.sizes() &&
+              weight.dim() == 1 && weight.size(0) == kWidth &&
+              mean.numel() == input.size(0) && rstd.numel() == input.size(0),
+              "Expected the fused reverse LayerNorm row geometry");
+  switch (warps) {
+    case 4:
+      return trial_geometry<4>(input, grad, weight, incoming, mean, rstd, inline_powers);
+    case kIncumbentWarps:
+      return trial_geometry<kIncumbentWarps>(input, grad, weight, incoming, mean, rstd, inline_powers);
+    case 12:
+      return trial_geometry<12>(input, grad, weight, incoming, mean, rstd, inline_powers);
+  }
+  TORCH_CHECK(false, "Expected four, eight or twelve warps per CTA");
+}
+#endif
+} // namespace
+
+#ifndef E113_REVERSE_NORM_ROW_EXPERIMENT
+std::tuple<at::Tensor, at::Tensor, at::Tensor> reduce_reverse_layer_norm_rows_cuda(
+    const at::Tensor& input, const at::Tensor& grad, const at::Tensor& weight, const at::Tensor& incoming,
+    const at::Tensor& mean, const at::Tensor& rstd, const at::Tensor& squared, const at::Tensor& cubed) {
+  return launch_rows<kIncumbentWarps>(input, grad, weight, incoming, mean, rstd, squared, cubed);
+}
+#else
+TORCH_LIBRARY(e113_reverse_norm_row_experiment, library) {
+  library.def("rows(Tensor input, Tensor grad, Tensor weight, Tensor incoming, Tensor mean, Tensor rstd, "
+              "int warps, bool inline_powers) -> (Tensor, Tensor, Tensor)");
+}
+TORCH_LIBRARY_IMPL(e113_reverse_norm_row_experiment, CUDA, library) {
+  library.impl("rows", TORCH_FN(trial));
+}
+#endif

@@ -2,6 +2,7 @@
 
 import torch
 
+from ..shape_routes import record
 from .ops import _HAS_TRITON, native_manual_attention
 from .strict_simt_autograd import _add_if_present, _native_bmm_adjoint, _native_forward, _setup_forward, _use_simt
 
@@ -47,7 +48,9 @@ def _first(g: torch.Tensor, q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, p
     if _first_eligible(g, q, k, v, p):
         from .strict_simt_adjoint import launch_first
 
+        record("c_manual_attention", "B1", "custom_kernel", "strict_simt", (q, k, v, p, g))
         return launch_first(g, q, k, v, p, fma=fma)
+    record("c_manual_attention", "B1", "native", "upstream_or_saved_layout", (q, k, v, p, g))
     return _native_first(g, q, k, v, p)
 
 
@@ -65,15 +68,28 @@ def _setup_first(ctx, inputs, output):
 
 def _second(ctx, dir_q, dir_kt, dir_v, dir_logits, dir_prob, dir_scores):
     g, q, k, v, p, grad_p, grad_scores = ctx.saved_tensors
-    if (ctx.grouped_second and not torch.is_grad_enabled()
-            and dir_prob is None and dir_scores is None and _first_eligible(g, q, k, v, p)
-            and grad_p.is_contiguous() and grad_scores.is_contiguous()
-            and _valid_directions(q, k, v, p, dir_q, dir_kt, dir_v, dir_logits)):
+    if not ctx.grouped_second:
+        route = "ungrouped"
+    elif torch.is_grad_enabled():
+        route = "higher_order"
+    elif dir_prob is not None or dir_scores is not None:
+        route = "intermediate_cotangent"
+    elif not _first_eligible(g, q, k, v, p) or not grad_p.is_contiguous() or not grad_scores.is_contiguous():
+        route = "upstream_or_saved_layout"
+    elif not _valid_directions(q, k, v, p, dir_q, dir_kt, dir_v, dir_logits):
+        route = "missing_or_unsupported_directions"
+    else:
+        route = "grouped_simt"
+    tensors = q, k, v, p, g, dir_q, dir_kt, dir_v, dir_logits, dir_prob, dir_scores
+    requirements = ctx.needs_input_grad[:5]
+    if route == "grouped_simt":
         from .strict_simt_second import launch_second
 
+        record("c_manual_attention", "B2", "custom_graph", route, tensors, context=requirements)
         result = launch_second(g, q, k, v, p, grad_p, grad_scores, dir_q, dir_kt, dir_v, dir_logits, fma=ctx.fma)
-        requested = tuple(value if needed else None for value, needed in zip(result, ctx.needs_input_grad[:5]))
+        requested = tuple(value if needed else None for value, needed in zip(result, requirements))
         return *requested, None, None
+    record("c_manual_attention", "B2", "native", route, tensors, context=requirements)
     grad_q = grad_k = grad_v = grad_g = grad_p_input = None
     if dir_q is not None:
         dir_scores = _add_if_present(dir_scores, _bmm(dir_q, k.transpose(-2, -1)))
@@ -128,7 +144,9 @@ def _joint(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor, bias: torch.Tensor
         from .strict_simt_forward import eligible, launch_forward
 
         if eligible(q, k, v, bias, temperature):
+            record("c_manual_attention", "F", "custom_kernel", "strict_simt", (q, k, v, bias))
             return launch_forward(q, k, v, bias, temperature)
+    record("c_manual_attention", "F", "native", "joint_layout_or_precision", (q, k, v, bias))
     return _native_forward(q, k, v, bias, temperature)
 
 
@@ -144,6 +162,10 @@ def _setup_joint(ctx, inputs, output):
 
 def _joint_backward(ctx, grad_output, grad_prob):
     if grad_output is None or grad_prob is not None or ctx.divisor != 32**0.5:
+        operator = "c_manual_probability_reverse" if grad_prob is not None else "c_manual_attention"
+        stage = "B2" if grad_prob is not None else "B1"
+        record(operator, stage, "native", "native_joint_adjoint",
+               (*ctx.saved_tensors, grad_output, grad_prob), context=ctx.needs_input_grad[:4])
         return (*_native_bmm_adjoint(ctx, grad_output, grad_prob), None, None)
     q, k, v, probability = ctx.saved_tensors
     grad_q, grad_kt, grad_v, grad_logits, _, _ = _first(
@@ -161,8 +183,21 @@ def joint_attention(q, k, v, bias, temperature, *, fma=True, grouped_second=Fals
     return _joint(q, k, v, bias, temperature, fma, grouped_second)[0]
 
 
-def manual_fused_deep_attention(q, k, v, bias, temperature, *, native_fallback=native_manual_attention):
+def manual_fused_deep_attention(q, k, v, bias, temperature, *, native_fallback=native_manual_attention,
+                                strict_reference_graph=False):
     """Experimental F, A1 and grouped A2 entry for the verified medium widths."""
     if _use_simt(q, k, v, bias, temperature) and q.shape[2] in (62, 63, 64):
+        if strict_reference_graph:
+            record("c_manual_attention", "F", "delegated", "strict_reference_graph", (q, k, v, bias))
+            return native_fallback(q, k, v, bias, temperature)
         return joint_attention(q, k, v, bias, temperature, grouped_second=True)
+    if q.ndim != 4:
+        reason = "rank"
+    elif q.shape[2] not in (62, 63, 64):
+        reason = "width"
+    elif q.shape[0] < 90:
+        reason = "batch"
+    else:
+        reason = "dtype_layout_or_precision"
+    record("c_manual_attention", "F", "delegated", reason, (q, k, v, bias))
     return native_fallback(q, k, v, bias, temperature)

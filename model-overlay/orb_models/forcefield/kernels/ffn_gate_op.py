@@ -2,6 +2,7 @@
 
 import torch
 from torch.nn import functional as F
+from .shape_routes import capture_site, record, restore_site
 
 
 def reference(projected, standard=False):
@@ -31,7 +32,9 @@ class _GateBackward(torch.autograd.Function):
         from .ffn_gate.triton_kernel import first_backward
 
         ctx.set_materialize_grads(False)
+        ctx.audit_site = capture_site()
         ctx.save_for_backward(projected, upstream)
+        record("ffn_sigmoid_gate", "B1", "custom_kernel", "first_backward", (projected, upstream))
         return first_backward(projected, upstream)
 
     @staticmethod
@@ -40,9 +43,13 @@ class _GateBackward(torch.autograd.Function):
             return None, None
         projected, upstream = ctx.saved_tensors
         if torch.is_grad_enabled() or direction.layout != torch.strided:
+            record("ffn_sigmoid_gate", "B2", "native", "higher_or_layout", (projected, upstream, direction),
+                   site=ctx.audit_site)
             return _native_double_backward(projected, upstream, direction)
         from .ffn_gate.triton_kernel import second_backward
 
+        record("ffn_sigmoid_gate", "B2", "custom_kernel", "second_backward", (projected, upstream, direction),
+               site=ctx.audit_site)
         return second_backward(projected, upstream, direction)
 
 
@@ -52,7 +59,9 @@ class _Gate(torch.autograd.Function):
         from .ffn_gate.triton_kernel import forward
 
         ctx.set_materialize_grads(False)
+        ctx.audit_site = capture_site()
         ctx.save_for_backward(projected)
+        record("ffn_sigmoid_gate", "F", "custom_kernel", "gate", (projected,))
         return forward(projected)
 
     @staticmethod
@@ -61,7 +70,11 @@ class _Gate(torch.autograd.Function):
             return None
         projected, = ctx.saved_tensors
         if upstream.layout != torch.strided:
+            record("ffn_sigmoid_gate", "B1", "native", "upstream_layout", (projected, upstream), site=ctx.audit_site)
             return _reference_backward(projected, upstream)
+        if ctx.audit_site is not None:
+            with restore_site(ctx.audit_site):
+                return _GateBackward.apply(projected, upstream)
         return _GateBackward.apply(projected, upstream)
 
 
@@ -71,5 +84,6 @@ def ffn_gate(projected, standard=False):
             or projected.dtype != torch.float32 or projected.ndim != 2
             or projected.shape[0] == 0 or projected.shape[1] not in (1024, 4096)
             or not projected.is_contiguous() or torch.is_autocast_enabled("cuda")):
+        record("ffn_sigmoid_gate", "F", "native", "standard_or_runtime_guard", (projected,))
         return reference(projected, standard)
     return _Gate.apply(projected)

@@ -20,6 +20,7 @@ class UpdateLane:
 class Step:
     trainer: object
     lane: UpdateLane | None = None
+    fused_done: bool = False
 
 
 def eligible(trainer, step_options):
@@ -38,9 +39,15 @@ def eligible(trainer, step_options):
                and type(group["lr"]) in (int, float) for group in optimizer.param_groups)
 
 
-def install(trainer_module):
+def install(trainer_module, *, fused_adamw_ema: bool = False):
     """Share one ordered, completion-checked update lane per supported trainer."""
     from orbv3_repro.training.checkpoint import unwrap_model
+
+    fused_runner = None
+    if fused_adamw_ema or os.environ.get("E113_FUSED_ADAMW_EMA") == "1":
+        from fused_adamw_ema import FusedAdamWEmaRunner
+
+        fused_runner = FusedAdamWEmaRunner()
 
     trainer = trainer_module.Trainer
     scaler = torch.amp.GradScaler
@@ -50,7 +57,7 @@ def install(trainer_module):
     original_ema = averaged_model.update_parameters
     current = ContextVar("e113_parameter_update_stream", default=None)
     lanes = WeakKeyDictionary()
-    counters = {"optimizer": 0, "ema": 0, "joined": 0}
+    counters = {"optimizer": 0, "ema": 0, "joined": 0, "fused": 0}
     owner = os.getpid()
 
     @atexit.register
@@ -92,6 +99,12 @@ def install(trainer_module):
         lane.stream.wait_stream(torch.cuda.current_stream(device))
         state.lane = lane
         with torch.cuda.stream(lane.stream):
+            if fused_runner is not None and fused_runner.can_fuse(state.trainer):
+                if fused_runner.step_both(state.trainer, unwrap_model(state.trainer.model)):
+                    state.fused_done = True
+                    counters["fused"] += 1
+                    counters["optimizer"] += 1
+                    return None
             result = original_optimizer(self, optimizer)
         counters["optimizer"] += 1
         return result
@@ -106,6 +119,9 @@ def install(trainer_module):
             # parameter write it may read.
             torch.cuda.current_stream(state.trainer.distributed.device).wait_stream(state.lane.stream)
             return original_ema(self, model)
+        if state.fused_done and state.trainer.ema_model is self and unwrap_model(state.trainer.model) is model:
+            counters["ema"] += 1
+            return None
         with torch.cuda.stream(state.lane.stream):
             result = original_ema(self, model)
         counters["ema"] += 1

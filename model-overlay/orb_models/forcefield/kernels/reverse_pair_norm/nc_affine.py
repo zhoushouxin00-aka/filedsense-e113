@@ -10,6 +10,7 @@ import torch
 from torch.nn import functional as F
 
 from ..reverse_neighborhood.ops import _Transpose, _native_transpose, prepare_reverse
+from ..shape_routes import record
 from .ops import LiveCudaPairPlan, _TORCH_COMMIT, _plain
 
 _HAS_TRITON = find_spec("triton") is not None
@@ -28,6 +29,8 @@ class _ForwardPreparation:
         self.counts["attempted"] += 1
         states = self.launch(edge, baseline, weight, bias, cutoff, reverse, valid, None, eps)
         self.counts["launched"] += 1
+        record("reverse_pair_forward", "F", "custom_kernel", "paired_layer_norm",
+               (edge, baseline, weight, bias, cutoff, reverse, valid))
         return states
 
 
@@ -73,12 +76,15 @@ def _paired_backward(grad, packed, weight, bias, mean, inv, residual, cutoff,
                 use_affine_reduction = affine_reduction.eligible(grad, packed, mean, inv)
             else:
                 affine_reduction.miss("affine_mask")
+                record("norm_affine_large", "B1", "delegated", "affine_mask", (grad, packed, mean, inv))
         if use_affine_reduction:
             grad_weight, grad_bias = affine_reduction(grad, packed, mean, inv)
         else:
             _, grad_weight, grad_bias = _native_backward(
                 grad, packed, weight, bias, mean, inv, [False, needs_weight, needs_bias],
             )
+            record("norm_affine_large", "B1", "native", "layer_norm_affine",
+                   (grad, packed, mean, inv), context=(needs_weight, needs_bias))
     else:
         if affine_reduction is not None:
             affine_reduction.counts["skipped_no_affine"] += 1
@@ -96,10 +102,13 @@ class _NCAffinePair(torch.autograd.Function):
         if forward_preparation is None:
             packed, residual = prepare_reverse(edge, baseline, cutoff, reverse, valid, verified=True)
             normalized, mean, inv = torch.ops.aten.native_layer_norm.default(packed, [512], weight, bias, eps)
+            record("reverse_pair_norm", "F", "native", "packed_layer_norm", (packed, weight, bias))
         else:
             packed, residual, normalized, mean, inv = forward_preparation(
                 edge, baseline, weight, bias, cutoff, reverse, valid, eps,
             )
+            record("reverse_pair_norm", "F", "custom_graph", "paired_preparation",
+                   (edge, baseline, weight, bias, cutoff, reverse, valid))
         ctx.save_for_backward(packed, weight, bias, mean, inv, cutoff, reverse, valid, owners)
         ctx.affine_reduction = affine_reduction
         ctx.set_materialize_grads(False)
@@ -119,10 +128,14 @@ class _NCAffinePair(torch.autograd.Function):
                 grad, packed, weight, bias, mean, inv, residual, cutoff,
                 reverse, valid, owners, needs_weight, needs_bias, affine_reduction,
             )
+            record("reverse_pair_norm", "B1", "custom_kernel", "packed_input_vjp",
+                   (packed, grad, residual, weight, bias, cutoff, reverse, valid, mean, inv))
         else:
             if affine_reduction is not None:
                 if grad is not None and (needs_weight or needs_bias):
                     affine_reduction.miss("higher_order" if higher_order else "unpaired_adjoint")
+                    record("norm_affine_large", "B1", "delegated", "higher_order" if higher_order else "unpaired_adjoint",
+                           (grad, packed, mean, inv))
                 else:
                     affine_reduction.counts["skipped_no_affine"] += 1
             grad_pack, grad_weight, grad_bias = None, None, None
@@ -130,6 +143,8 @@ class _NCAffinePair(torch.autograd.Function):
                 grad_pack, grad_weight, grad_bias = _native_backward(
                     grad, packed, weight, bias, mean, inv, [needs_edge, needs_weight, needs_bias],
                 )
+                record("reverse_pair_norm", "B1", "native", "higher_order" if higher_order else "unpaired_adjoint",
+                       (packed, grad, residual, direct_pack, weight, bias, mean, inv))
             if needs_edge and direct_pack is not None:
                 grad_pack = direct_pack if grad_pack is None else grad_pack + direct_pack
             grad_edge = None
@@ -164,22 +179,28 @@ def joint_nc(edge, baseline, weight, bias, cutoff, plan, *, eps=1e-5, forward_pr
     )
     if supported:
         if forward_preparation is not None:
+            reason = None
             if type(plan) is not LiveCudaPairPlan:
-                forward_preparation.miss("nonlive_owners")
-                forward_preparation = None
+                reason = "nonlive_owners"
             elif eps != 1e-5:
-                forward_preparation.miss("epsilon")
-                forward_preparation = None
+                reason = "epsilon"
             elif edge.data_ptr() % 16 or baseline.data_ptr() % 16:
-                forward_preparation.miss("alignment")
+                reason = "alignment"
+            if reason is not None:
+                forward_preparation.miss(reason)
+                record("reverse_pair_forward", "F", "delegated", reason,
+                       (edge, baseline, weight, bias, cutoff, *metadata))
                 forward_preparation = None
         normalized, residual, _ = _NCAffinePair.apply(edge, baseline, weight, bias, cutoff, *metadata, eps,
                                                       forward_preparation, affine_reduction)
     else:
         if forward_preparation is not None:
             forward_preparation.miss("unsupported_pair")
+            record("reverse_pair_forward", "F", "delegated", "unsupported_pair",
+                   (edge, baseline, weight, bias, cutoff, *metadata))
         if affine_reduction is not None:
             affine_reduction.miss("unsupported_pair")
         packed, residual = prepare_reverse(edge, baseline, cutoff, plan.reverse, plan.valid, verified=True)
         normalized = F.layer_norm(packed, (512,), weight, bias, eps)
+        record("reverse_pair_norm", "F", "native", "unsupported_pair", (edge, baseline, weight, bias, cutoff, *metadata))
     return normalized, residual

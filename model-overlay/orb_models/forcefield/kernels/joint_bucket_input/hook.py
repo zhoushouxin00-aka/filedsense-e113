@@ -7,7 +7,7 @@ from functools import wraps
 from .ops import begin_joint_input, prepare_from_metadata
 
 
-def configure_joint_bucket_inputs(active):
+def configure_joint_bucket_inputs(active, *, custom_center_vjp=False, retain_center_view=False):
     """Return a per-call lookup for the existing NC bucket-loop builder.
 
     The caller's `active` context must be scoped to strict, checked NC
@@ -53,7 +53,8 @@ def configure_joint_bucket_inputs(active):
             # Preserve the old fan-in at that shared input.
             counts["fallbacks"] += 1
             return None
-        link = begin_joint_input(edges, saved[1], verified_private_input=True)
+        link = begin_joint_input(edges, saved[1], verified_private_input=True,
+                                 custom_center_vjp=custom_center_vjp, retain_center_view=retain_center_view)
         counts["calls" if link is not None else "fallbacks"] += 1
         return link
 

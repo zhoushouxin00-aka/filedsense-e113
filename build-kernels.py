@@ -8,13 +8,14 @@ from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 
 
 ROOT = Path(__file__).resolve().parent
 RUNTIME = ROOT / "other-optimization"
 KERNELS = ROOT / "model-overlay" / "orb_models" / "forcefield" / "kernels"
-OBJECTS = RUNTIME / "build-kernel-objects"
+OBJECTS = Path(os.environ.get("E113_BUILD_OBJECTS_DIR", str(RUNTIME / "build-kernel-objects")))
 CAPTURES = RUNTIME / "captures"
 COLLECTOR = RUNTIME / "libe113_cupti_kernels.so"
 TORCH_COMMIT = "70d99e998b4955e0049d13a98d77ae1b14db1f45"
@@ -35,7 +36,11 @@ class Extension:
     sources: tuple[Path, ...]
     cuda_flags: tuple[str, ...] = CUDA_FLAGS
     cxx_flags: tuple[str, ...] = ()
+    include_dirs: tuple[str, ...] = ()
+    ldflags: tuple[str, ...] = ()
 
+
+CUTLASS_INCLUDE = "/usr/local/lib/python3.12/dist-packages/flashinfer/data/cutlass/include"
 
 NC = (
     Extension(
@@ -51,9 +56,47 @@ NC = (
         (KERNELS / "reverse_pair_raw" / "forward.cu", KERNELS / "reverse_pair_raw" / "affine.cu"),
     ),
     Extension(
+        "e113_reverse_pair_raw_unsplit", CAPTURES / "nc-reverse-pair-raw" / "e113_reverse_pair_raw_unsplit.so",
+        (KERNELS / "reverse_pair_raw" / "affine_unsplit.cu",),
+        EXACT_FLAGS,
+    ),
+    Extension(
         "e113_ffn_gate_bias_exact", CAPTURES / "nc-ffn-gate-bias-training-sm120-r113.so",
         (KERNELS / "ffn_gate_bias_exact" / "bias_edge.cpp", KERNELS / "ffn_gate_bias_exact" / "gate_bias.cu"),
-        ("-O3", "--fmad=false", "--ftz=true"),
+        EXACT_FLAGS,
+    ),
+    Extension(
+        "e113_ffn_rms_residual", CAPTURES / "nc-ffn-rms-residual-sm120.so",
+        (KERNELS / "ffn_rms_residual" / "rows.cpp", KERNELS / "ffn_rms_residual" / "rows.cu"),
+        EXACT_FLAGS,
+    ),
+    Extension(
+        "e113_reverse_silu_bias_owned", CAPTURES / "nc-reverse-silu-bias-owned-training-sm120.so",
+        (KERNELS / "reverse_silu_bias" / "bias_edge.cpp", KERNELS / "reverse_silu_bias" / "silu_bias.cu"),
+        (*EXACT_FLAGS, "-DE113_REVERSE_SILU_BIAS_OWNED"),
+        ("-O3", "-DE113_REVERSE_SILU_BIAS_OWNED"),
+    ),
+    Extension(
+        "e113_ghost_cutlass_b1", CAPTURES / "nc-ghost-cutlass-b1-sm120.so",
+        (KERNELS / "ragged_attention" / "ghost_cutlass_b1.cu",),
+        (*CUDA_FLAGS, "--expt-relaxed-constexpr"),
+        ("-O3",),
+        (CUTLASS_INCLUDE,),
+    ),
+    Extension(
+        "e113_geometry_group", CAPTURES / "nc-geometry-group-sm120.so",
+        (KERNELS / "geometry_group" / "geometry_group.cu",),
+        EXACT_FLAGS,
+    ),
+    Extension(
+        "e113_fused_adamw_ema", CAPTURES / "nc-fused-adamw-ema-sm120.so",
+        (RUNTIME / "fused_adamw_ema.cu",),
+        EXACT_FLAGS,
+    ),
+    Extension(
+        "e113_nc_rms_norm_b1", CAPTURES / "nc-rms-norm-b1-sm120.so",
+        (KERNELS / "rms_norm_columns" / "nc_fused_b1.cu",),
+        EXACT_FLAGS,
     ),
 )
 C = (
@@ -108,6 +151,8 @@ def build_extensions(extensions, verbose):
             is_python_module=False,
             extra_cflags=list(extension.cxx_flags),
             extra_cuda_cflags=list(extension.cuda_flags),
+            extra_include_paths=list(extension.include_dirs),
+            extra_ldflags=list(extension.ldflags),
             verbose=verbose,
         )
         publish(Path(library), extension.destination)
@@ -136,8 +181,7 @@ def build_collector(toolkit):
         publish(output, COLLECTOR)
 
 
-def check_artifacts(extensions):
-    paths = [COLLECTOR, *(extension.destination for extension in extensions)]
+def check_libraries(paths):
     missing = [path for path in paths if not path.is_file()]
     if missing:
         names = "\n".join(str(path.relative_to(ROOT)) for path in missing)
@@ -151,7 +195,8 @@ def check_artifacts(extensions):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=("all", "nc", "c", "cupti"), nargs="?", default="all")
+    parser.add_argument("phase", choices=("all", "nc", "c", "cupti"),
+                        nargs="?", default="all")
     parser.add_argument("--check", action="store_true", help="check the selected libraries without rebuilding")
     parser.add_argument("--verbose", action="store_true", help="print the native extension compiler commands")
     options = parser.parse_args()
@@ -166,7 +211,7 @@ def main():
         build_collector(toolkit)
         if extensions:
             build_extensions(extensions, options.verbose)
-    check_artifacts(extensions)
+    check_libraries([COLLECTOR, *(extension.destination for extension in extensions)])
 
 
 if __name__ == "__main__":

@@ -67,7 +67,13 @@ def _scheduled_forward(function, *, full_bucket=False, lease_outputs=False, pack
             )
             loop.body[loop.body.index(statement)] = ast.copy_location(ast.parse(rewritten).body[0], statement)
     if pack_inputs is not None:
-        statement = ast.parse("projected = self.contraction(nodes.index_select(0, centers))").body[0]
+        if nc_live_output and os.getenv("E113_NC_TRY_RMS_NORM_COLUMNS") == "1":
+            from orb_models.forcefield.kernels.rms_norm_columns.nc_fused_b1 import fast_linear_module
+
+            statement = ast.parse("projected = _e113_fast_mod(self.contraction, nodes.index_select(0, centers))").body[0]
+            bindings = dict(bindings, _e113_fast_mod=fast_linear_module)
+        else:
+            statement = ast.parse("projected = self.contraction(nodes.index_select(0, centers))").body[0]
         pack = "_e113_bucket_pack(projected, edges, ids, positions, width)"
         if joint_input_pack:
             pack = f"joint_input.pack(projected, bucket_index) if joint_input is not None else {pack}"
@@ -116,6 +122,9 @@ def _scheduled_forward(function, *, full_bucket=False, lease_outputs=False, pack
         edge_update = ast.parse(f"ed = _e113_edge_readout({residual}, self.scale, eout, readout_plan)").body[0]
         body[4] = ast.copy_location(edge_update, body[4])
         body[-1].value.elts[1] = ast.copy_location(ast.Name("ed", ast.Load()), body[-1].value.elts[1])
+        if nc_live_output and os.getenv("E113_NC_TRY_RMS_NORM_COLUMNS") == "1" and "_e113_fast_mod" in bindings:
+            node_upd = ast.parse("nodes + self.scale * _e113_fast_mod(self.expansion, nd)").body[0].value
+            body[-1].value.elts[0] = ast.copy_location(node_upd, body[-1].value.elts[0])
         definition.args.args.append(ast.arg(arg="readout_plan"))
         if joint_input_pack:
             definition.args.args.append(ast.arg(arg="joint_input"))
@@ -450,6 +459,10 @@ def install(trainer_module=None, *, architecture="conservative", full_bucket=Non
             compact_final_output=False, nc_live_output=False):
     """Enable partial routing by default, or opt into full 'first'/'balanced' routing."""
     from orb_models.forcefield.local_recipe_processor import LocalAttention
+
+    audit_routes = None
+    if os.getenv("E113_SHAPE_ROUTE_DIR"):
+        from orb_models.forcefield.kernels import shape_routes as audit_routes
     if trainer_module is None:
         from orbv3_repro.training import trainer as trainer_module
     if architecture not in {"conservative", "direct"}:
@@ -487,6 +500,21 @@ def install(trainer_module=None, *, architecture="conservative", full_bucket=Non
               if pack_inputs is not None or route_outputs else original_forward)
     fallback = serial if route_outputs else original_forward
     active = ContextVar("e113_parallel_attention_buckets", default=False)
+    inactive_reason = ContextVar("e113_parallel_attention_inactive_reason", default="outside_train_step")
+    cold = None
+    trial = os.getenv("E113_BUCKET_COLD_DISPATCH_TRIAL")
+    if trial:
+        from cold_bucket_scope import configure
+
+        ordinary_partial = (full_bucket is None and not lease_outputs and not route_outputs and not canonical_inputs
+                            and not wide_final_center and not compact_final_output
+                            and (not nc_live_output or os.getenv("E113_NC_TRY_LIVE_OUTPUT_ALL") == "1"))
+        direct_graph = (trial == "nc" and architecture == "direct" and pack_inputs is not None
+                        and edge_readout and joint_input_pack and final_center and not c_input_adjoint)
+        conservative_graph = (trial == "c" and architecture == "conservative" and pack_inputs is None
+                              and c_input_adjoint and not edge_readout and not joint_input_pack and not final_center)
+        cold = configure(trainer_module, active, trial,
+                         exact_graph=ordinary_partial and (direct_graph or conservative_graph))
     streams = {} if streams is None else streams
     count = {"calls": 0, "buckets": 0, "side_buckets": 0}
     if lease_outputs:
@@ -505,7 +533,11 @@ def install(trainer_module=None, *, architecture="conservative", full_bucket=Non
             from orb_models.forcefield.kernels.final_center_attention.ops import center_deltas
 
             center_delta = center_deltas
-            if wide_final_center:
+            if os.getenv("E113_NC_TRY_FINAL_CENTER_1Q_ALL") == "1":
+                center_delta = partial(center_deltas, center_1q_all_widths=True)
+            elif os.getenv("E113_NC_TRY_FINAL_CENTER_ALL_WIDTHS") == "1":
+                center_delta = partial(center_deltas, exact_all_widths=True)
+            elif wide_final_center:
                 count["terminal_center_wide_buckets"] = 0
                 center_delta = partial(center_deltas, wide=True, activity=count)
         count["terminal_center_calls"] = 0
@@ -517,7 +549,8 @@ def install(trainer_module=None, *, architecture="conservative", full_bucket=Non
     if joint_input_pack:
         from orb_models.forcefield.kernels.joint_bucket_input.hook import configure_joint_bucket_inputs
 
-        lookup_joint, joint_counts = configure_joint_bucket_inputs(active)
+        retain_center_view = os.getenv("E113_NC_TRY_JOINT_CENTER_VIEW") == "1"
+        lookup_joint, joint_counts = configure_joint_bucket_inputs(active, retain_center_view=retain_center_view)
     lookup_readout = None
     if edge_readout:
         count.update(edge_readout_plans=0, edge_readout_calls=0, edge_readout_fallbacks=0)
@@ -566,23 +599,56 @@ def install(trainer_module=None, *, architecture="conservative", full_bucket=Non
 
     @wraps(original_step)
     def train_step(self, *args, **kwargs):
-        enabled = self._strict_fp32_first_step_checked and _eligible(self.config.get("model", {}), architecture)
-        if (enabled and torch.are_deterministic_algorithms_enabled()
+        first_step_checked = self._strict_fp32_first_step_checked
+        eligible = (first_step_checked or cold is not None) and _eligible(self.config.get("model", {}), architecture)
+        enabled = first_step_checked and eligible
+        cold_enabled = not first_step_checked and eligible
+        if ((enabled or cold_enabled) and torch.are_deterministic_algorithms_enabled()
                 and os.environ.get("CUBLAS_WORKSPACE_CONFIG") not in {":4096:8", ":16:8"}):
             raise ValueError("Set CUBLAS_WORKSPACE_CONFIG on both sides of deterministic validation")
         token = active.set(enabled)
+        inactive_token = None
+        if not enabled and audit_routes is not None:
+            inactive_token = inactive_reason.set(
+                "model_configuration" if first_step_checked else "strict_fp32_startup_pending",
+            )
         try:
+            if cold_enabled:
+                return cold.run(self, original_step, args, kwargs)
             return original_step(self, *args, **kwargs)
         finally:
+            if inactive_token is not None:
+                inactive_reason.reset(inactive_token)
             active.reset(token)
+
+    def dispatch_fallback(self, nodes, edges, metadata, manual, reason, trigger_bucket=None):
+        observing = audit_routes is not None and audit_routes.enabled()
+        site = audit_routes.capture_site() if observing else None
+        result = fallback(self, nodes, edges, metadata, manual)
+        if observing:
+            # This is the outer packing/readout dispatch. Deltas can still
+            # select a separately observed attention kernel inside this path.
+            route, path = ("delegated", "serial_routed") if route_outputs else ("native", "original_forward")
+            for index, (group, centers, ids, positions) in enumerate(metadata[0]):
+                audit_routes.record("parallel_attention_buckets", "F", route, reason,
+                                    (nodes, edges, group.weights, centers, ids, positions),
+                                    context=(index, architecture, path, trigger_bucket), site=site)
+        return result
 
     @wraps(original_forward)
     def forward(self, nodes, edges, metadata, manual):
-        if (not active.get() or not self.training or manual is not manual_attention or self.recipe != "pet"
-                or not nodes.is_cuda or edges.device != nodes.device
-                or nodes.dtype != torch.float32 or edges.dtype != torch.float32
-                or not _strict_fp32()):
-            return fallback(self, nodes, edges, metadata, manual)
+        if not active.get():
+            return dispatch_fallback(self, nodes, edges, metadata, manual, inactive_reason.get())
+        if not self.training:
+            return dispatch_fallback(self, nodes, edges, metadata, manual, "module_not_training")
+        if manual is not manual_attention or self.recipe != "pet":
+            return dispatch_fallback(self, nodes, edges, metadata, manual, "attention_configuration")
+        if not nodes.is_cuda or edges.device != nodes.device:
+            return dispatch_fallback(self, nodes, edges, metadata, manual, "tensor_device")
+        if nodes.dtype != torch.float32 or edges.dtype != torch.float32:
+            return dispatch_fallback(self, nodes, edges, metadata, manual, "tensor_dtype")
+        if not _strict_fp32():
+            return dispatch_fallback(self, nodes, edges, metadata, manual, "runtime_fp32")
         center_only = final_center and center_eligible(self, nodes, edges)
         readout_plan = None if center_only or lookup_readout is None else lookup_readout(metadata, edges)
         input_plans = None if lookup_c_input is None else lookup_c_input(metadata)
@@ -607,12 +673,15 @@ def install(trainer_module=None, *, architecture="conservative", full_bucket=Non
         if full_bucket is not None:
             parameters += tuple(self.contraction.parameters())
             if any(t.device != device or t.dtype != torch.long for t in (centers, ids)):
-                return fallback(self, nodes, edges, metadata, manual)
-        if (group.weights.dtype != torch.float32 or group.weights.device != device
-                or positions.device != device or positions.dtype != torch.long
-                or any(t.device != device or t.dtype != torch.float32 for t in parameters)
-                or torch.cuda.is_current_stream_capturing()):
-            return fallback(self, nodes, edges, metadata, manual)
+                return dispatch_fallback(self, nodes, edges, metadata, manual, "bucket_index_layout", selected)
+        if group.weights.dtype != torch.float32 or group.weights.device != device:
+            return dispatch_fallback(self, nodes, edges, metadata, manual, "bucket_weight_layout", selected)
+        if positions.device != device or positions.dtype != torch.long:
+            return dispatch_fallback(self, nodes, edges, metadata, manual, "bucket_position_layout", selected)
+        if any(t.device != device or t.dtype != torch.float32 for t in parameters):
+            return dispatch_fallback(self, nodes, edges, metadata, manual, "parameter_layout", selected)
+        if torch.cuda.is_current_stream_capturing():
+            return dispatch_fallback(self, nodes, edges, metadata, manual, "cuda_graph_capture", selected)
 
         parent = torch.cuda.current_stream(device)
         side = streams.get(device)

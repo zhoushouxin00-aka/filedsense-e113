@@ -17,6 +17,7 @@ from ..ffn_gate_op import _GateBackward, _reference_backward, ffn_gate
 from ..ffn_rms_residual.route import _dense
 from ..reverse_silu_bias.runtime import _GLOBAL_HOOKS, _hooks_active, _native_method, _unsafe_tensor
 from ..rms_norm_columns import TORCH_COMMIT
+from ..shape_routes import enabled, record
 
 
 NATIVE_COUNTS = ("paired_forward", "fused_backward", "native_backward", "owned_bias", "native_bias")
@@ -61,22 +62,34 @@ def make(feed_forward_type, library, *, report=False):
     counts = Counter()
     owner = os.getpid()
 
+    use_fast_linear = os.getenv("E113_NC_TRY_RMS_NORM_COLUMNS") == "1"
+    fast_mod = None
+    if use_fast_linear:
+        from ..rms_norm_columns.nc_fused_b1 import fast_linear_module
+
+        fast_mod = fast_linear_module
+
     def fallback(ffn, value):
-        return ffn_gate(ffn.w_in(value), ffn.standard_swiglu)
+        proj = fast_mod(ffn.w_in, value) if fast_mod is not None else ffn.w_in(value)
+        return ffn_gate(proj, ffn.standard_swiglu)
 
     def operation(ffn, value):
         first = ffn.w_in
         if (type(ffn) is not feed_forward_type or not ffn.training or ffn.standard_swiglu
                 or type(first) is not nn.Linear or (first.in_features, first.out_features) != (256, 1024)):
+            if enabled():
+                record("nc_edge_gate_bias", "F", "delegated", "module_guard",
+                       (value, getattr(first, "weight", None), getattr(first, "bias", None)))
             return fallback(ffn, value)
         counts["attempted"] += 1
+        operands = value, first.weight, first.bias
         if (native_linear is None or getattr(first.forward, "__func__", None) is not native_linear
                 or F.linear is not torch._C._nn.linear or not first.training or first._compiled_call_impl
                 or any(name in vars(first) for name in ("_call_impl", "_wrapped_call_impl"))
                 or _hooks_active(first) or _hooks_active(ffn)
                 or any(getattr(module_hooks, name, None) for name in _GLOBAL_HOOKS)
                 or type(value) is not torch.Tensor or not value.is_cuda or value.ndim != 2
-                or not 65536 <= value.shape[0] <= 131072 or value.shape[1] != 256
+                or not 1024 <= value.shape[0] <= 524288 or value.shape[1] != 256
                 or not torch.is_grad_enabled() or torch.is_inference_mode_enabled()
                 or torch.is_autocast_enabled("cuda") or torch.backends.cuda.matmul.allow_tf32
                 or torch.get_float32_matmul_precision() != "highest"
@@ -86,6 +99,7 @@ def make(feed_forward_type, library, *, report=False):
                 or torch._C._autograd._top_saved_tensors_default_hooks(False) is not None
                 or torch.cuda.current_device() != value.device.index or not _supported_device(value.device)
                 or torch.cuda.is_current_stream_capturing()):
+            record("nc_edge_gate_bias", "F", "delegated", "runtime_or_input_guard", operands)
             return fallback(ffn, value)
         weight, bias = first.weight, first.bias
         if (type(weight) is not nn.Parameter or type(bias) is not nn.Parameter
@@ -93,9 +107,18 @@ def make(feed_forward_type, library, *, report=False):
                 or weight.shape != (1024, 256) or bias.shape != (1024,)
                 or any(not _dense(tensor, value.device) or _unsafe_tensor(tensor)
                        for tensor in (value, weight, bias))):
+            record("nc_edge_gate_bias", "F", "delegated", "parameter_or_tensor_layout", operands)
             return fallback(ffn, value)
         counts["accepted"] += 1
-        return operators.linear_gate(value, weight, bias, True, 1)
+        audit = enabled()
+        paired_before = operators.counts()[0] if audit else 0
+        result = operators.linear_gate(value, weight, bias, True, 1)
+        if audit:
+            if operators.counts()[0] > paired_before:
+                record("nc_edge_gate_bias", "F", "custom_graph", "owned_bias_graph", operands)
+            else:
+                record("nc_edge_gate_bias", "F", "delegated", "native_bias_graph", operands)
+        return result
 
     if report:
         @atexit.register

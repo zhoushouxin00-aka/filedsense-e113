@@ -65,9 +65,14 @@ int64_t terminal_native_count() {
 
 bool supports_terminal_affine(const at::Tensor& grad, const variable_list& values,
                               const std::array<bool, 3>& wanted) {
+#ifdef E113_REVERSE_NORM_TERMINAL_AFFINE_SMALL_TAIL
+  constexpr int64_t min_rows = 1;
+#else
+  constexpr int64_t min_rows = 256;
+#endif
   const auto& input = values[0];
   if (!wanted[1] || !wanted[2] || !input.is_cuda() || input.dim() != 2 || input.size(1) != kWidth ||
-      input.size(0) < 256 || input.size(0) > 65536 || !dense_fp32(grad) || grad.device() != input.device() ||
+      input.size(0) < min_rows || input.size(0) > 65536 || !dense_fp32(grad) || grad.device() != input.device() ||
       grad.sizes() != input.sizes() || values[3].numel() != input.size(0) || values[4].numel() != input.size(0) ||
       at::autocast::is_autocast_enabled(at::kCUDA)) {
     return false;
@@ -83,9 +88,18 @@ bool supports_terminal_affine(const at::Tensor& grad, const variable_list& value
 
 std::tuple<at::Tensor, at::Tensor> terminal_affine(const at::Tensor& grad, const variable_list& values) {
   using at::Tensor;
+  using AffineOperation = std::tuple<Tensor, Tensor>(
+      const Tensor&, const Tensor&, const Tensor&, const Tensor&, int64_t, int64_t);
+#ifdef E113_REVERSE_NORM_TERMINAL_AFFINE_SMALL_TAIL
+  if (values[0].size(0) < 256) {
+    static const auto tail_operation = c10::Dispatcher::singleton()
+        .findSchemaOrThrow("e113_norm_affine_small_tail::reverse", "").typed<AffineOperation>();
+    return tail_operation.call(grad, values[0], values[3], values[4], 8, 1);
+  }
+#endif
   static const auto operation = c10::Dispatcher::singleton()
       .findSchemaOrThrow("e113_norm_affine_small::reverse", "")
-      .typed<std::tuple<Tensor, Tensor>(const Tensor&, const Tensor&, const Tensor&, const Tensor&, int64_t, int64_t)>();
+      .typed<AffineOperation>();
   return operation.call(grad, values[0], values[3], values[4], 8, 1);
 }
 #endif
@@ -239,7 +253,18 @@ at::Tensor train_reverse_norm(
 }
 } // namespace
 
-#if defined(E113_REVERSE_NORM_TERMINAL_AFFINE)
+#if defined(E113_REVERSE_NORM_TERMINAL_AFFINE_SMALL_TAIL)
+TORCH_LIBRARY(e113_reverse_norm_terminal_affine_tail, m) {
+  m.def("layer_norm(Tensor input, Tensor weight, Tensor bias, float epsilon) -> Tensor");
+  m.def("activation_count() -> int", TORCH_FN(row_fusion_count));
+  m.def("terminal_affine_count() -> int", TORCH_FN(terminal_affine_count));
+  m.def("terminal_native_count() -> int", TORCH_FN(terminal_native_count));
+}
+
+TORCH_LIBRARY_IMPL(e113_reverse_norm_terminal_affine_tail, CompositeImplicitAutograd, m) {
+  m.impl("layer_norm", TORCH_FN(train_reverse_norm));
+}
+#elif defined(E113_REVERSE_NORM_TERMINAL_AFFINE)
 TORCH_LIBRARY(e113_reverse_norm_terminal_affine, m) {
   m.def("layer_norm(Tensor input, Tensor weight, Tensor bias, float epsilon) -> Tensor");
   m.def("activation_count() -> int", TORCH_FN(row_fusion_count));

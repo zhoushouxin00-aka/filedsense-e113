@@ -12,6 +12,7 @@ from torch.nn import functional as F
 from . import (
     TORCH_COMMIT, _columns_first_vjp, _dense_fp32, _eligible_first_vjp, _native_first_vjp,
 )
+from .nc_fused_b1 import eligible_nc_rms_b1, load_nc_b1_library, rms_norm_backward_fp32
 
 
 _SITES = {"attention": (3, 256), "center_ffn": (2, 1024)}
@@ -52,6 +53,9 @@ class _ColumnsRmsNorm(torch.autograd.Function):
         if torch.is_grad_enabled():
             _activity[ctx.site, "higher_ad"] += 1
             dx, dw = _higher_native_vjp(upstream, value, weight, ctx.eps, needs_value, needs_weight)
+        elif needs_weight and eligible_nc_rms_b1(upstream, value, weight, inv_rms):
+            dx, dw = rms_norm_backward_fp32(upstream, value, weight, inv_rms, needs_value)
+            _activity[ctx.site, "b1"] += 1
         elif needs_weight and _eligible_first_vjp(upstream, value, weight, inv_rms, columns=8):
             dx, dw = _columns_first_vjp(upstream, value, weight, inv_rms, needs_value, columns=8)
             _activity[ctx.site, "b1"] += 1
@@ -67,8 +71,8 @@ def _norm_forward(norm, site, value):
     rank, width = _SITES[site]
     weight = norm.weight
     if (norm.training and torch.is_grad_enabled() and not torch.is_autocast_enabled("cuda")
-            and type(value) is torch.Tensor and value.is_cuda and value.ndim == rank and value.shape[-1] == width
-            and 256 <= value.numel() // width <= 65536
+            and type(value) is torch.Tensor and value.is_cuda and value.ndim in (2, rank) and value.shape[-1] == width
+            and 1 <= value.numel() // width <= 524288
             and _dense_fp32(value, value.device) and _dense_fp32(weight, value.device)
             and weight.shape == (width,) and weight.requires_grad):
         _activity[site, "forward"] += 1
@@ -95,6 +99,7 @@ def install(library, *, phase):
     if phase != "nc" or torch.version.git_version != TORCH_COMMIT or _activity is not None:
         raise RuntimeError("Expected one installation in a frozen NC E113 worker")
     torch.ops.load_library(str(Path(library).resolve(strict=True)))
+    load_nc_b1_library()
     _activity = Counter()
     original = recipe.LocalRecipeProcessor.__init__
     owner = os.getpid()

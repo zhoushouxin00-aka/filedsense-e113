@@ -7,10 +7,11 @@ import os
 import torch
 
 from ..c_manual_attention.ops import native_manual_attention
+from ..shape_routes import record
 from .ops import _TORCH_COMMIT, SoftmaxExperiment
 
 
-def _eligible(q, k, v, bias, temperature):
+def _eligible(q, k, v, bias, temperature, *, general_rows=False):
     if (
         not torch.is_grad_enabled()
         or type(temperature) not in (int, float)
@@ -26,7 +27,7 @@ def _eligible(q, k, v, bias, temperature):
     if not (
         batch > 0
         and (heads, depth) == (8, 32)
-        and 32 <= width < 128
+        and (width > 0 if general_rows else 32 <= width < 128)
         and batch * heads * width * width < 2**31
     ):
         return False
@@ -56,6 +57,8 @@ def _report_fields(counts):
         stock_fallback=0,
         native_b1=0,
         fused_a2=0,
+        general_a2=0,
+        tiled_a2=0,
         joint_a2=0,
         native_a2=0,
         direct_b2=0,
@@ -68,6 +71,8 @@ def _report_fields(counts):
         "stock_forward_fallback": "stock_fallback",
         "native_b1": "native_b1",
         "cuda_fused": "fused_a2",
+        "cuda_general": "general_a2",
+        "cuda_tiled": "tiled_a2",
         "cuda_joint": "joint_a2",
         "native_probability": "native_a2",
         "native_direct_b2": "direct_b2",
@@ -85,21 +90,23 @@ def _report_fields(counts):
     return " ".join(f"{name}={count}" for name, count in totals.items())
 
 
-def make_native_fallback(phase, *, report=True, joint_rows=False):
+def make_native_fallback(phase, *, report=True, joint_rows=False, general_rows=False, tiled_rows=False):
     """Make a worker-local callable for the native branch of manual-deep."""
     if phase != "c":
         raise ValueError("Native softmax A2 fusion is available only for C")
 
-    experiment = SoftmaxExperiment("cuda", joint_rows=joint_rows)
+    experiment = SoftmaxExperiment("cuda", joint_rows=joint_rows, general_rows=general_rows, tiled_rows=tiled_rows)
     runtime_supported = (
         torch.version.git_version == _TORCH_COMMIT and find_spec("triton") is not None
     )
 
     def native_fallback(q, k, v, bias, temperature):
-        if runtime_supported and _eligible(q, k, v, bias, temperature):
+        if runtime_supported and _eligible(q, k, v, bias, temperature, general_rows=general_rows):
             experiment.counts["eligible_forward", q.shape[2]] += 1
             return experiment.attention(q, k, v, bias, temperature)
         experiment.counts["stock_attention_fallback", None] += 1
+        record("c_manual_fallback", "F", "native",
+               "stock_runtime_guard" if runtime_supported else "stock_runtime_unavailable", (q, k, v, bias))
         return native_manual_attention(q, k, v, bias, temperature)
 
     if report:

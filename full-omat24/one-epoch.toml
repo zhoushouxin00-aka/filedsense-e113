@@ -1,0 +1,11 @@
+# Full OMat24 train and validation are selected by the generated manifest.
+[data]
+dataset_scope = "omat24-local-full"
+require_full_train_batches = false
+
+[distributed]
+batch_balance_policy = "rebalance"
+
+[runtime]
+epochs = 1
+max_steps = 0

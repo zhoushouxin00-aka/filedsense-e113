@@ -7,6 +7,7 @@ import torch
 from ..joint_bucket_readout.ops import (
     ReadoutPlan, _JointBucketReadout, _HAS_TRITON, _supported_grad,
 )
+from ..shape_routes import capture_site, enabled, record
 
 
 def _native_pad(compact, positions, rows, width):
@@ -41,6 +42,7 @@ class _BucketInputAdjoint(torch.autograd.Function):
     @staticmethod
     def forward(ctx, center, compact, padded, plan, config):
         ctx.plan, ctx.config = plan, config
+        ctx.origin = capture_site() or ()
         ctx.center_is_view = _native_center_is_view()
         ctx.set_materialize_grads(False)
         return _native_finish(center, padded)
@@ -54,13 +56,20 @@ class _BucketInputAdjoint(torch.autograd.Function):
             raise RuntimeError("The verified E113 bucket positions changed after forward")
         plan.wait()
         if all(ctx.needs_input_grad[:2]):
-            center, compact = _JointBucketReadout.apply(grad_tokens, plan, ctx.config)
+            center, compact = _JointBucketReadout.apply(
+                grad_tokens, plan, ctx.config, "bucket_input_adjoint", ctx.origin,
+            )
+            implementation = "readout_with_verified_second"
         elif ctx.needs_input_grad[0]:
             center, compact = grad_tokens[:, 0], None
+            implementation = "center_only"
         else:
             center, compact = None, grad_tokens.flatten(0, 1).index_select(0, plan.positions)
+            implementation = "edges_only"
         if center is not None and not ctx.center_is_view:
             center = center.contiguous()
+        record("bucket_input_adjoint", "B1", "native", implementation, (grad_tokens, plan.positions),
+               context=(ctx.center_is_view,), site=ctx.origin)
         return center, compact, None, None, None
 
 
@@ -77,11 +86,25 @@ def _route_allowed(center, compact, positions, rows, width, plan):
 def finish_bucket_inputs(center, compact, padded, positions, *, plan=None, config=(8, 4)):
     """Consume the already-issued native padding and center projection."""
     rows, width = padded.shape[:2]
+    tensors = padded, center, compact, positions
     if not _route_allowed(center, compact, positions, rows, width, plan):
+        if enabled():
+            if (type(plan) is not ReadoutPlan or plan.positions is not positions or not plan.stable()
+                    or (plan.rows, plan.width) != (rows, width)):
+                reason = "plan_unavailable_or_mismatch"
+            elif not (center.requires_grad or compact.requires_grad) or not torch.is_grad_enabled():
+                reason = "autograd"
+            elif torch.is_autocast_enabled(compact.device.type) or (compact.is_cuda and not _HAS_TRITON):
+                reason = "precision_or_backend"
+            else:
+                reason = "tensor_layout"
+            record("bucket_input_adjoint", "F", "native", reason, tensors)
         return _native_finish(center, padded)
     # The compact rows still own their original edges.index_select gradient.
     # The detached view prevents the old local pad graph from retaining a second route.
-    return _BucketInputAdjoint.apply(center, compact, padded.detach(), plan, config)
+    result = _BucketInputAdjoint.apply(center, compact, padded.detach(), plan, config)
+    record("bucket_input_adjoint", "F", "native", "cat_with_verified_adjoint", tensors)
+    return result
 
 
 def bucket_inputs(compact, positions, rows, width, project_centers, *, plan=None, config=(8, 4)):

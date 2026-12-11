@@ -44,6 +44,10 @@ def install(trainer_module):
     experiment = experiment.removesuffix("-exact-reverse-norm")
     wave_prefix = experiment.endswith("-wave-prefix")
     experiment = experiment.removesuffix("-wave-prefix")
+    nc_async_checks = experiment.endswith("-nc-async-checks")
+    experiment = experiment.removesuffix("-nc-async-checks")
+    single_metric = experiment.endswith("-single-metric")
+    experiment = experiment.removesuffix("-single-metric")
     topology_mode = None
     for mode in ("nodes", "counts", "reverse"):
         suffix = f"-worker-topology-{mode}"
@@ -51,8 +55,14 @@ def install(trainer_module):
             topology_mode = mode
             experiment = experiment.removesuffix(suffix)
             break
+    fused_update = experiment.endswith("-fused-update")
+    experiment = experiment.removesuffix("-fused-update")
     worker_layout_override = experiment.endswith("-worker-layout")
     experiment = experiment.removesuffix("-worker-layout")
+    nc_fast_experiments = {
+        "typed-norm-metric-parallel-buckets-bounded-clip-update-stream-host-counts",
+        "layout-norm-metric-parallel-buckets-bounded-clip-update-stream-host-counts",
+    }
     new_c_experiments = {"layout-norm-metric-parallel-pointwise", "layout-norm-metric-softmax",
                          "layout-norm-metric-reverse-norm", "layout-norm-metric-parallel-reverse-norm",
                          "layout-norm-metric-parallel-heads", "layout-norm-metric-parallel-buckets",
@@ -74,7 +84,7 @@ def install(trainer_module):
                  "typed-norm-parallel-buckets-bounded-clip",
                  "typed-norm-parallel-buckets-bounded-clip-host-counts",
                  "typed-norm-parallel-buckets-bounded-clip-update-stream",
-                 "typed-norm-parallel-buckets-bounded-clip-update-stream-host-counts"} | new_c_experiments
+                 "typed-norm-parallel-buckets-bounded-clip-update-stream-host-counts"} | new_c_experiments | nc_fast_experiments
     if experiment not in supported:
         raise ValueError(f"Unknown local optimization {experiment!r}")
     conservative_override = (wave_prefix or exact_geometry or exact_reverse_norm or detached_metrics or release_wave_one
@@ -105,7 +115,8 @@ def install(trainer_module):
         "worker-layout-norm", "worker-layout-norm-reuse", "worker-layout-norm-parallel-pointwise"
     }
     main_layout_enabled = experiment in {
-        "static-layout", "layout-norm-metric", "layout-norm-forward", "layout-norm-reuse"
+        "static-layout", "layout-norm-metric", "layout-norm-forward", "layout-norm-reuse",
+        "layout-norm-metric-parallel-buckets-bounded-clip-update-stream-host-counts",
     } | new_c_experiments
     if experiment in {"h2d", "targets", "input", "input-grad"}:
         from input_overhead import install as input_overhead
@@ -120,7 +131,7 @@ def install(trainer_module):
                       "typed-norm-parallel-buckets", "typed-norm-parallel-buckets-bounded-clip",
                       "typed-norm-parallel-buckets-bounded-clip-host-counts",
                       "typed-norm-parallel-buckets-bounded-clip-update-stream",
-                      "typed-norm-parallel-buckets-bounded-clip-update-stream-host-counts"} | new_c_experiments:
+                      "typed-norm-parallel-buckets-bounded-clip-update-stream-host-counts"} | new_c_experiments | nc_fast_experiments:
         from typed_gradient_norm import install as typed_gradient_norm
 
         typed_gradient_norm()
@@ -160,7 +171,7 @@ def install(trainer_module):
         from worker_topology import install as worker_topology
 
         worker_topology(trainer_module, mode=topology_mode)
-    if experiment in {"metric-sync", "typed-norm-metric", "layout-norm-metric", "typed-norm-metric-threads1"} | new_c_experiments:
+    if experiment in {"metric-sync", "typed-norm-metric", "layout-norm-metric", "typed-norm-metric-threads1"} | new_c_experiments | nc_fast_experiments:
         from metric_sync import install as metric_sync
 
         metric_sync(trainer_module)
@@ -193,11 +204,16 @@ def install(trainer_module):
                       "layout-norm-metric-parallel-buckets-update-stream-bounded-clip",
                       "layout-norm-metric-parallel-buckets-update-stream-bounded-clip-host-counts",
                       "layout-norm-metric-parallel-buckets-balanced-update-stream-bounded-clip-host-counts",
-                      "layout-norm-metric-parallel-buckets-update-stream-single-metric"}:
+                      "layout-norm-metric-parallel-buckets-update-stream-single-metric"} | nc_fast_experiments:
         from parallel_pointwise import install as parallel_pointwise
 
         edge_override = None
-        if "edge-ffn-residual-nc" in modes:
+        if os.environ.get("E113_NC_TRY_FFN_RMS_RESIDUAL") == "1" and "edge-ffn-residual-nc" in modes:
+            from orb_models.forcefield.kernels.ffn_rms_residual.route import edge_operation as rms_edge_operation
+
+            rms_lib = Path(__file__).parent / "captures" / "nc-ffn-rms-residual-sm120.so"
+            edge_override = rms_edge_operation(rms_lib, fuse_forward=True)
+        elif "edge-ffn-residual-nc" in modes:
             from orb_models.forcefield.kernels.edge_ffn_residual.ops import edge_operation
 
             edge_override = edge_operation()
@@ -209,23 +225,28 @@ def install(trainer_module):
     if "parallel-buckets" in experiment:
         from parallel_attention_buckets import install as parallel_buckets
 
-        architecture = "direct" if experiment.startswith("typed-norm-") else "conservative"
+        architecture = "direct" if (experiment.startswith("typed-norm-") or experiment in nc_fast_experiments) else "conservative"
         full_bucket = "balanced" if "-buckets-balanced-" in experiment else None
         pack_inputs = None
         if "pack" in modes:
             from orb_models.forcefield.kernels.bucket_pack import configure_bucket_pack
 
             pack_inputs = configure_bucket_pack(trainer_module, collect=False)
+        use_nc_live_output = (
+            architecture == "direct"
+            and ("live-output-w64-nc" in modes or os.environ.get("E113_NC_TRY_LIVE_OUTPUT_ALL") == "1")
+        )
         parallel_buckets(trainer_module, architecture=architecture, full_bucket=full_bucket,
                          lease_outputs=lease_bucket_outputs, streams=compute_lanes,
                          pack_inputs=pack_inputs, edge_readout="edge-readout" in modes,
                          joint_input_pack="joint-input-pack" in modes,
                          c_input_adjoint="c-input-adjoint" in modes,
-                         final_center="final-center-nc" in modes)
+                         final_center="final-center-nc" in modes,
+                         nc_live_output=use_nc_live_output)
     if "-update-stream" in experiment:
         from parameter_update_stream import install as parameter_update_stream
 
-        parameter_update_stream(trainer_module)
+        parameter_update_stream(trainer_module, fused_adamw_ema=fused_update)
     if experiment.endswith("-matrix-exp"):
         from matrix_exp_transfer import load_prebuilt
 
@@ -233,12 +254,20 @@ def install(trainer_module):
     if "-bounded-clip" in experiment:
         from bounded_clip_certificate import install as bounded_clip
 
-        bounded_clip(trainer_module, conservative=experiment in new_c_experiments,
-                     host_counts=experiment.endswith("-host-counts"))
-    if experiment.endswith("-single-metric"):
+        is_c = experiment in new_c_experiments
+        has_msync = is_c or experiment in nc_fast_experiments
+        bounded_clip(trainer_module, conservative=is_c,
+                     host_counts=experiment.endswith("-host-counts"),
+                     with_metric_sync=has_msync)
+    if single_metric:
         from single_metric_collective import install as single_metric_collective
 
-        single_metric_collective(trainer_module, architecture="conservative")
+        arch = "direct" if (experiment.startswith("typed-norm-") or experiment in nc_fast_experiments) else "conservative"
+        single_metric_collective(trainer_module, architecture=arch)
+    if nc_async_checks:
+        from nc_async_step_checks import install as install_nc_async_checks
+
+        install_nc_async_checks(trainer_module)
     collection_trace = None
     if gc_trace:
         from gc_trace import install as install_gc_trace

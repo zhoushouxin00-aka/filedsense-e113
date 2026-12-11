@@ -5,6 +5,8 @@ from importlib.util import find_spec
 
 import torch
 
+from ..shape_routes import capture_site, record
+
 
 _FEATURES = 256
 _OFFSET_LIMIT = 2**31
@@ -110,55 +112,77 @@ def _stable(plan):
 
 class _ReadoutAdjoint(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, center, edges, plan, config):
+    def forward(ctx, center, edges, plan, config, site="joint_bucket_readout", origin=None):
         ctx.set_materialize_grads(False)
-        ctx.plan = plan
+        ctx.plan, ctx.site = plan, site
+        ctx.origin = (capture_site() or ()) if origin is None else origin
         _stable(plan)
         template = center if center is not None else edges
+        stage = "B1" if site == "joint_bucket_readout" else "B2"
+        tensors = center, edges, plan.positions
+        shape = plan.rows, plan.width
         if (not _supported_grad(center, (plan.rows, _FEATURES), template.device)
                 or not _supported_grad(edges, (plan.positions.numel(), _FEATURES), template.device)):
+            record(site, stage, "native", "gradient_layout", tensors, context=shape, site=origin)
             return native_adjoint(center, edges, plan)
         if template.is_cuda:
             from .triton_impl import launch_adjoint
 
-            return launch_adjoint(center, edges, plan, config)
+            output = launch_adjoint(center, edges, plan, config)
+            record(site, stage, "custom_kernel", "join_verified", tensors, context=(*shape, *config), site=origin)
+            return output
+        record(site, stage, "native", "backend", tensors, context=shape, site=origin)
         return _torch_joint_adjoint(center, edges, plan)
 
     @staticmethod
     def backward(ctx, direction):
         if direction is None:
-            return None, None, None, None
+            return (None,) * len(ctx.needs_input_grad)
         plan = ctx.plan
         _stable(plan)
         center = direction[:, 0] if ctx.needs_input_grad[0] else None
         edges = (direction.flatten(0, 1).index_select(0, plan.positions)
                  if ctx.needs_input_grad[1] else None)
-        return center, edges, None, None
+        if ctx.site == "joint_bucket_readout":
+            record(ctx.site, "B2", "native", "readout_transpose", (direction, plan.positions),
+                   context=ctx.needs_input_grad[:2], site=ctx.origin)
+        return (center, edges, None, None, None, None)[:len(ctx.needs_input_grad)]
 
 
 class _JointBucketReadout(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, output, plan, config):
+    def forward(ctx, output, plan, config, site="joint_bucket_readout", origin=None):
         ctx.set_materialize_grads(False)
-        ctx.plan, ctx.config = plan, config
+        ctx.plan, ctx.config, ctx.site = plan, config, site
+        ctx.origin = (capture_site() or ()) if origin is None else origin
         plan.wait()
         return native_readout(output, plan.positions)
 
     @staticmethod
     def backward(ctx, center, edges):
         if not ctx.needs_input_grad[0] or (center is None and edges is None):
-            return None, None, None
-        return _ReadoutAdjoint.apply(center, edges, ctx.plan, ctx.config), None, None
+            return (None,) * len(ctx.needs_input_grad)
+        output = _ReadoutAdjoint.apply(center, edges, ctx.plan, ctx.config, ctx.site, ctx.origin)
+        return (output, None, None, None, None)[:len(ctx.needs_input_grad)]
 
 
 def joint_bucket_readout(output, positions, *, plan=None, config=(8, 4)):
     """Keep the ordinary forward readout and opt into one-write B1 with a plan."""
-    if (type(plan) is ReadoutPlan and positions is plan.positions and plan.stable()
-            and type(output) is torch.Tensor and output.device == positions.device
-            and output.dtype == torch.float32 and output.layout == torch.strided
-            and output.shape == (plan.rows, plan.width, _FEATURES) and output.is_contiguous()
-            and output.requires_grad and torch.is_grad_enabled()
-            and not torch.is_autocast_enabled(output.device.type)
-            and not output.is_conj() and not output.is_neg() and (not output.is_cuda or _HAS_TRITON)):
-        return _JointBucketReadout.apply(output, plan, config)
+    tensors = output, positions
+    if type(plan) is not ReadoutPlan or positions is not plan.positions or not plan.stable():
+        reason = "plan_unavailable_or_stale"
+    elif (type(output) is not torch.Tensor or output.device != positions.device
+          or output.dtype != torch.float32 or output.layout != torch.strided
+          or output.shape != (plan.rows, plan.width, _FEATURES) or not output.is_contiguous()
+          or output.is_conj() or output.is_neg()):
+        reason = "output_layout"
+    elif not output.requires_grad or not torch.is_grad_enabled():
+        reason = "autograd"
+    elif torch.is_autocast_enabled(output.device.type) or (output.is_cuda and not _HAS_TRITON):
+        reason = "precision_or_backend"
+    else:
+        result = _JointBucketReadout.apply(output, plan, config, "joint_bucket_readout")
+        record("joint_bucket_readout", "F", "native", "readout_with_verified_adjoint", tensors)
+        return result
+    record("joint_bucket_readout", "F", "native", reason, tensors)
     return native_readout(output, positions)

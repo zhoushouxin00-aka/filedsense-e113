@@ -4,6 +4,7 @@ from importlib.util import find_spec
 
 import torch
 
+from ..shape_routes import enabled, record
 
 _HAS_TRITON = find_spec("triton") is not None
 
@@ -68,7 +69,10 @@ def _unpack(grad_packed: torch.Tensor, reverse: torch.Tensor, valid: torch.Tenso
     if _HAS_TRITON and grad_packed.is_cuda and _eligible_tensor(grad_packed, reverse, valid, packed=True):
         from .triton_impl import launch_unpack
 
-        return launch_unpack(grad_packed, reverse, valid)
+        result = launch_unpack(grad_packed, reverse, valid)
+        record("reverse_edge_pack", "B1", "custom_kernel", "triton_unpack", (grad_packed, reverse, valid))
+        return result
+    record("reverse_edge_pack", "B1", "native", "eager_unpack", (grad_packed, reverse, valid))
     return _native_transpose(grad_packed, reverse, valid)
 
 
@@ -98,8 +102,14 @@ def _unpack_backward(ctx, grad_edges):
     if grad_edges is None or not ctx.needs_input_grad[0]:
         return None, None, None
     reverse, valid = ctx.saved_tensors
-    pack = native_pack if torch.is_grad_enabled() else _pack
-    return pack(grad_edges, reverse, valid), None, None
+    higher_order = torch.is_grad_enabled()
+    pack = native_pack if higher_order else _pack
+    result = pack(grad_edges, reverse, valid)
+    if enabled():
+        fused = not higher_order and _HAS_TRITON and grad_edges.is_cuda and _eligible_tensor(grad_edges, reverse, valid)
+        record("reverse_edge_pack", "B2", "custom_kernel" if fused else "native",
+               "triton_pack" if fused else "eager_pack", (grad_edges, reverse, valid))
+    return result, None, None
 
 
 _pack.register_autograd(_pack_backward, setup_context=_setup_context)
@@ -109,7 +119,12 @@ _unpack.register_autograd(_unpack_backward, setup_context=_setup_context)
 def reverse_edge_pack(edges, reverse, valid, *, verified=False):
     """Pack edge pairs, specializing on a witnessed native reverse map."""
     if verified and _eligible_tensor(edges, reverse, valid):
-        return _pack(edges, reverse, valid)
+        result = _pack(edges, reverse, valid)
+        fused = _HAS_TRITON and edges.is_cuda
+        record("reverse_edge_pack", "F", "custom_kernel" if fused else "native",
+               "triton_pack" if fused else "eager_pack", (edges, reverse, valid))
+        return result
+    record("reverse_edge_pack", "F", "native", "pack_guard", (edges, reverse, valid), context=(verified,))
     return native_pack(edges, reverse, valid)
 
 
@@ -117,4 +132,5 @@ def reverse_edge_pack_backward(grad_packed, reverse, valid, *, verified=False):
     """Apply the transpose to the right/left upstream gradient halves."""
     if verified and _eligible_tensor(grad_packed, reverse, valid, packed=True):
         return _unpack(grad_packed, reverse, valid)
+    record("reverse_edge_pack", "B1", "native", "unpack_guard", (grad_packed, reverse, valid), context=(verified,))
     return _native_transpose(grad_packed, reverse, valid)

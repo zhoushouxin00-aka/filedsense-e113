@@ -6,6 +6,7 @@ from importlib.util import find_spec
 import torch
 
 from ..attention_pack.ops import _supported_indices, validate_attention_pack_layout
+from ..shape_routes import capture_site, record, restore_site
 
 
 _HAS_TRITON = find_spec("triton") is not None
@@ -135,12 +136,19 @@ class _EdgeAdjoint(torch.autograd.Function):
     def forward(ctx, grad, scale, plan):
         ctx.set_materialize_grads(False)
         ctx.plan, ctx.features = plan, grad.shape[1]
+        ctx.audit_site = capture_site()
         ctx.save_for_backward(scale)
         _stable(plan)
+        tensors = grad, scale, *plan.inverse
+        buckets = tuple((rows, width) for rows, width, _, _ in plan.buckets) if ctx.audit_site is not None else ()
         if grad.is_cuda and _float_tensor(grad, 2, grad.device):
             from .triton_impl import launch_adjoint
 
-            return launch_adjoint(grad, scale, plan)
+            result = launch_adjoint(grad, scale, plan)
+            record("attention_edge_readout", "B1", "custom_kernel", "gather_verified", tensors, context=buckets)
+            return result
+        record("attention_edge_readout", "B1", "native", "gradient_layout" if grad.is_cuda else "backend", tensors,
+               context=buckets)
         return _torch_gather_backward(grad, scale, plan)
 
     @staticmethod
@@ -150,13 +158,19 @@ class _EdgeAdjoint(torch.autograd.Function):
         scale, = ctx.saved_tensors
         plan = ctx.plan
         _stable(plan)
+        tensors = scale, *directions, *plan.inverse
         if (scale.is_cuda and not torch.is_grad_enabled()
                 and all(value is None or _float_tensor(value, 3, scale.device) for value in directions)):
             from .triton_impl import launch_adjoint_transpose
 
             result = launch_adjoint_transpose(directions, scale, plan, ctx.features)
+            record("attention_edge_readout", "B2", "custom_kernel", "scatter_verified", tensors,
+                   context=(ctx.features,), site=ctx.audit_site)
         else:
             result = _torch_scatter_backward(directions, scale, plan, ctx.features)
+            reason = "higher_order" if torch.is_grad_enabled() else "direction_layout" if scale.is_cuda else "backend"
+            record("attention_edge_readout", "B2", "native", reason, tensors, context=(ctx.features,),
+                   site=ctx.audit_site)
         return result, None, None
 
 
@@ -165,12 +179,17 @@ class _EdgeReadout(torch.autograd.Function):
     def forward(ctx, edges, scale, plan, *dense_outputs):
         ctx.set_materialize_grads(False)
         ctx.plan = plan
+        ctx.audit_site = capture_site()
         ctx.save_for_backward(scale)
         plan._wait()
+        tensors = edges, scale, *dense_outputs
         if edges.is_cuda:
             from .triton_impl import launch_readout
 
-            return launch_readout(edges, scale, plan, dense_outputs)
+            result = launch_readout(edges, scale, plan, dense_outputs)
+            record("attention_edge_readout", "F", "custom_kernel", "readout_verified", tensors)
+            return result
+        record("attention_edge_readout", "F", "native", "backend", tensors)
         result = torch.empty_like(edges)
         for output, (_, _, ids, positions) in zip(dense_outputs, plan.buckets, strict=True):
             base = edges.index_select(0, ids)
@@ -182,14 +201,28 @@ class _EdgeReadout(torch.autograd.Function):
     def backward(ctx, grad):
         needs = ctx.needs_input_grad[3:]
         scale, = ctx.saved_tensors
-        dense = _EdgeAdjoint.apply(grad, scale, ctx.plan) if grad is not None and any(needs) else (None,) * len(needs)
+        if grad is None or not any(needs):
+            dense = (None,) * len(needs)
+        elif ctx.audit_site is None:
+            dense = _EdgeAdjoint.apply(grad, scale, ctx.plan)
+        else:
+            with restore_site(ctx.audit_site):
+                dense = _EdgeAdjoint.apply(grad, scale, ctx.plan)
         return grad if ctx.needs_input_grad[0] else None, None, None, *(
             value if needed else None for value, needed in zip(dense, needs, strict=True))
 
 
 def attention_edge_readout(edges, scale, dense_outputs, buckets, *, plan=None):
     """Consume dense outputs after their producer streams have joined the caller."""
-    if (type(plan) is EdgeReadoutPlan and _supported(edges, scale, dense_outputs, plan)
-            and plan._matches(len(edges), buckets) and (not edges.is_cuda or _HAS_TRITON)):
+    if type(plan) is not EdgeReadoutPlan:
+        reason = "plan_unavailable"
+    elif not _supported(edges, scale, dense_outputs, plan):
+        reason = "tensor_layout_or_precision"
+    elif not plan._matches(len(edges), buckets):
+        reason = "plan_mismatch"
+    elif edges.is_cuda and not _HAS_TRITON:
+        reason = "backend"
+    else:
         return _EdgeReadout.apply(edges, scale, plan, *dense_outputs)
+    record("attention_edge_readout", "F", "native", reason, (edges, scale, *dense_outputs))
     return native_edge_readout(edges, scale, dense_outputs, buckets)

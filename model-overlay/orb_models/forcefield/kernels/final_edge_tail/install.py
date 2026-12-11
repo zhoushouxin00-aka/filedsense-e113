@@ -13,7 +13,8 @@ import os
 import torch
 from torch import nn
 
-from ..integration import _reverse_mask_branch, _tree
+from ..integration import _add_operator_sites, _reverse_mask_branch, _tree
+from ..shape_routes import enabled, operator_site, record
 
 
 _ROUTE = "_e113_supervised_final_edge_tail"
@@ -39,7 +40,7 @@ def _same_body(left, right):
     return left_ops == right_ops
 
 
-def _new_processor_code(function):
+def _new_processor_code(function, *, shape_sites=False):
     tree, first = _tree(function)
     reference, _ = _tree(function)
     if not _same_body(function.__code__, _compile(function, reference, first)):
@@ -67,6 +68,8 @@ def _new_processor_code(function):
         "    return self.node_out(z), None"
     ).body[0]
     branch.body.insert(0, ast.copy_location(fast_return, branch.body[0]))
+    if shape_sites:
+        _add_operator_sites(tree)
     return _compile(function, tree, first)
 
 
@@ -115,7 +118,7 @@ def center_eligible(attention, nodes, edges):
     return _CENTER.get() is attention and _plain_fp32_pair(nodes, edges)
 
 
-def install(trainer_module, *, report=False, center=False, conservative_center=False):
+def install(trainer_module, *, report=False, center=False, conservative_center=False, shape_sites=False):
     """Install after model-kernel rewrites, before construction of E113 LossModule."""
     from orb_models.forcefield.conservative_regressor import ConservativeForcefieldRegressor
     from orb_models.forcefield.direct_regressor import DirectForcefieldRegressor
@@ -129,7 +132,7 @@ def install(trainer_module, *, report=False, center=False, conservative_center=F
     raw_processor = inspect.unwrap(LocalRecipeProcessor.forward)
     if _ROUTE in raw_processor.__globals__:
         raise RuntimeError("Final edge pruning is already installed")
-    code = _new_processor_code(raw_processor)
+    code = _new_processor_code(raw_processor, shape_sites=shape_sites)
     scope = ContextVar(_ROUTE, default=(None, None))
     counts = Counter()
     if report:
@@ -148,10 +151,17 @@ def install(trainer_module, *, report=False, center=False, conservative_center=F
     def eligible_tail(processor, ffn, nodes, edges):
         target, final = scope.get()
         if target is not processor or final is not ffn:
+            if enabled() and processor.macros and processor.macros[-1] and processor.macros[-1][-1] is ffn:
+                record("nc_final_edge_tail", "F", "delegated", "full_edge_readout",
+                       (nodes, edges), context=("supervised_loss_or_module_guard",))
             return False
         if not _plain_fp32_pair(nodes, edges):
+            record("nc_final_edge_tail", "F", "delegated", "full_edge_readout",
+                   (nodes, edges), context=("tensor_precision_or_device",))
             return False
         counts["pruned_final_edges"] += 1
+        record("nc_final_edge_tail", "F", "custom_graph", "prune_frozen_edge_branch",
+               (nodes, edges), context=("final_ffn",))
         return True
 
     @wraps(original_loss)
@@ -178,6 +188,8 @@ def install(trainer_module, *, report=False, center=False, conservative_center=F
             scope.reset(token)
 
     raw_processor.__globals__[_ROUTE] = eligible_tail
+    if shape_sites:
+        raw_processor.__globals__["_e113_operator_site"] = operator_site
     raw_processor.__code__ = code
     loss_class.forward = forward
     return counts

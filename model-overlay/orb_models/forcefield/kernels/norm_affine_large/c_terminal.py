@@ -10,10 +10,12 @@ from pathlib import Path
 import torch
 
 from ..reverse_pair_norm.ops import _TORCH_COMMIT
+from ..reverse_layer_norm.shape_audit import observe_layer_norm
 
 
 _SYMBOL = "_e113_exact_reverse_norm"
 _NATIVE_OP = "e113_norm_affine_small::reverse"
+_TAIL_OP = "e113_norm_affine_small_tail::reverse"
 
 
 def _require_wheel():
@@ -21,27 +23,46 @@ def _require_wheel():
         raise RuntimeError("C terminal reverse affine requires the frozen PyTorch 2.11.0+cu128 wheel")
 
 
-def build(directory):
-    """Compile a separate registration with the incumbent row CUDA source and flags."""
-    from torch.utils.cpp_extension import load
-
+def _require_arch():
     _require_wheel()
     if os.environ.get("TORCH_CUDA_ARCH_LIST") != "12.0":
         raise ValueError("Build the C terminal reverse affine library with TORCH_CUDA_ARCH_LIST=12.0")
+
+
+def build(directory, *, small_tail=False):
+    """Compile a separate registration with the incumbent row CUDA source and flags."""
+    from torch.utils.cpp_extension import load
+
+    _require_arch()
     source = Path(__file__).resolve()
     original = source.parents[5] / "other-optimization" / "kernel-sources" / "reverse_norm_exact"
     row = source.parents[1] / "reverse_layer_norm" / "row_cuda.cu"
-    return load(name="e113_reverse_norm_terminal_affine", is_python_module=False,
+    name = "e113_reverse_norm_terminal_affine_tail" if small_tail else "e113_reverse_norm_terminal_affine"
+    flags = ["-O3", "-DE113_REVERSE_NORM_FUSE_ROWS", "-DE113_REVERSE_NORM_TERMINAL_AFFINE"]
+    if small_tail:
+        flags.append("-DE113_REVERSE_NORM_TERMINAL_AFFINE_SMALL_TAIL")
+    return load(name=name, is_python_module=False,
                 build_directory=str(Path(directory).resolve(strict=True)),
                 sources=[str(original.with_suffix(".cpp")), str(original.with_suffix(".cu")), str(row)],
-                extra_cflags=["-O3", "-DE113_REVERSE_NORM_FUSE_ROWS", "-DE113_REVERSE_NORM_TERMINAL_AFFINE"],
+                extra_cflags=flags,
                 extra_cuda_cflags=["-O3", "--fmad=false", "--ftz=false"])
 
 
-def _eligible(layer, tensor):
+def build_small_tail_affine(directory):
+    """Build the C-only row-lane variants below 256 rows."""
+    from torch.utils.cpp_extension import load
+
+    _require_arch()
+    source = Path(__file__).resolve().with_name("affine_small.cu")
+    return load(name="e113_norm_affine_small_tail", is_python_module=False,
+                build_directory=str(Path(directory).resolve(strict=True)), sources=[str(source)],
+                extra_cuda_cflags=["-O3", "--fmad=false", "--ftz=false", "-DE113_NORM_AFFINE_SMALL_TAIL"])
+
+
+def _eligible(layer, tensor, *, min_rows=256):
     return (type(layer) is torch.nn.LayerNorm and layer.training and layer.normalized_shape == (512,)
             and type(tensor) is torch.Tensor and tensor.is_cuda and tensor.dtype == torch.float32
-            and tensor.ndim == 2 and tensor.size(1) == 512 and 256 <= len(tensor) <= 65536
+            and tensor.ndim == 2 and tensor.size(1) == 512 and min_rows <= len(tensor) <= 65536
             and tensor.is_contiguous() and tensor.requires_grad and not tensor.is_neg() and not tensor.is_conj()
             and all(param is not None and param.device == tensor.device and param.dtype == torch.float32
                     for param in (layer.weight, layer.bias))
@@ -49,7 +70,7 @@ def _eligible(layer, tensor):
             and torch.cuda.get_device_capability(tensor.device) == (12, 0))
 
 
-def install(library, *, affine_library, report=False):
+def install(library, *, affine_library, small_tail_affine_library=None, report=False):
     """Call after the existing C rows installer, before the neighborhood installer."""
     from orb_models.forcefield.local_recipe_processor import ReverseFusion
 
@@ -62,17 +83,28 @@ def install(library, *, affine_library, report=False):
     torch.ops.load_library(str(Path(affine_library).resolve(strict=True)))
     if not torch._C._dispatch_has_kernel_for_dispatch_key(_NATIVE_OP, "CUDA"):
         raise RuntimeError("The R87 library did not register its affine CUDA kernel")
+    small_tail = small_tail_affine_library is not None
+    if small_tail:
+        torch.ops.load_library(str(Path(small_tail_affine_library).resolve(strict=True)))
+        if not torch._C._dispatch_has_kernel_for_dispatch_key(_TAIL_OP, "CUDA"):
+            raise RuntimeError("The C small-tail library did not register its affine CUDA kernel")
     torch.ops.load_library(str(Path(library).resolve(strict=True)))
-    variant = torch.ops.e113_reverse_norm_terminal_affine
+    variant = (torch.ops.e113_reverse_norm_terminal_affine_tail if small_tail
+               else torch.ops.e113_reverse_norm_terminal_affine)
     operation = variant.layer_norm.default
+    min_rows = 1 if small_tail else 256
     counters = Counter()
     baseline = (variant.activation_count(), variant.terminal_affine_count(), variant.terminal_native_count())
 
     @wraps(incumbent)
     def norm(layer, tensor):
-        if _eligible(layer, tensor):
+        if _eligible(layer, tensor, min_rows=min_rows):
             counters["variant_forward"] += 1
-            return operation(tensor, layer.weight, layer.bias, layer.eps)
+            result = operation(tensor, layer.weight, layer.bias, layer.eps)
+            observe_layer_norm(result, tensor, layer.weight, layer.bias, implementation="terminal_variant_native_forward",
+                               rows=variant.activation_count,
+                               terminal=(variant.terminal_affine_count, variant.terminal_native_count))
+            return result
         counters["incumbent_forward"] += 1
         return incumbent(layer, tensor)
 
@@ -97,4 +129,14 @@ def install(library, *, affine_library, report=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, required=True)
-    print(build(parser.parse_args().build_dir))
+    parser.add_argument("--small-tail", action="store_true")
+    args = parser.parse_args()
+    if args.small_tail:
+        affine_dir = args.build_dir / "affine"
+        bridge_dir = args.build_dir / "bridge"
+        affine_dir.mkdir(parents=True, exist_ok=True)
+        bridge_dir.mkdir(parents=True, exist_ok=True)
+        print(build_small_tail_affine(affine_dir))
+        print(build(bridge_dir, small_tail=True))
+    else:
+        print(build(args.build_dir))

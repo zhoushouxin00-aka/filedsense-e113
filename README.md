@@ -8,7 +8,20 @@
 | `baseline-before-kernels` | T16/T17 分批、绑核、通信与运行时优化 | `./run-baseline.sh` |
 | `stable-kernels` | T16/T17 上复验过的 NC R131、C R123/R132 算子组合 | `./run-kernels.sh` |
 
-## 算子版历史实测
+## 全量 OMat24 稳定 `≥1.50×` 配方（`--stable-1p5x`）
+
+针对全量 OMat24（1.008 亿样本）长训中历史算子版在 21k–33k 步反复出现的 NC Loss 突变问题，已定位并根治两处非自伴随梯度漂移（`ragged_attention` 前向 CUTLASS `OpMultiplyAddFastF32` 与反传 Triton IEEE FP32 不自伴随、末层 `final_center_attention` `W32/W64` 1-query 与 `W96..W256` 64-query 填充路径不一致），将 32 批 × 8 卡全局梯度相对 L2 误差从 **`1.15e-3` 降至 `9.19e-7`**（直降 **1,250×**），并叠加严格 FP32 CUDA 融合算子与零阻塞异步步内校验：
+
+| 全量 OMat24 NC 验收项 | `Before` 对照 (`04ffe2f`) | `--stable-1p5x` 最终配方 | 结论 |
+| --- | ---: | ---: | --- |
+| `1 → 50,000` 步全轨迹有序样本核验 | `400,000` 批记录 | `400,000 / 400,000` 零偏差 | 样本与顺序 100% 严格一致 |
+| 跨越全部 7 个历史突变点 (`21.2k–33.5k`) | 零尖峰 | **全程零尖峰**；`1–50k` 均值差 **`-0.111%`**，末段中位相对差 **`2.46%`** | Loss 曲线全程紧密贴合 |
+| 热机稳态 8 卡端到端步时 (`p50`) | `797.94 ms/step` | **`530.95 ms/step`**（全 2,000 步 `530.44 ms`） | **`1.503×`**（全窗 **`1.505×`**，`≥ 1.50×`） |
+| 热机稳态 8 卡端到端步时 (`mean`) | `809.46 ms/step` | **`532.87 ms/step`**（`data_wait 0.32 ms`，GPU 活跃 **`94.92%`**） | **`1.519×`**（`≥ 1.50×`） |
+
+全量代码演进、5 个命名 Worktree 职责、仓库外实验目录映射与完整验收台账见 [代码演进与实验总台账](docs/experiment-ledger.md)，全量单轮启动与续训命令见 [NC → C 全量复跑](full-omat24/README.md)。
+
+## 1M 子集算子版历史实测
 
 下表为 CUPTI 主窗 optimizer step **26–45** 和留出窗 **66–85**。同阶段的入选配置保持对应基线的精度、批量和逐 rank 样本顺序。
 
@@ -48,6 +61,8 @@ C 的历史原始基线来自另一台同规格实例。以同机原始复测的
 两组共同启用 CPU 绑核、诊断和指标读回合批、共享梯度范数与 EMA 计数缓存。NC 用原生算子。C 的 LayerNorm 融合已包含在 `271bd14`。八卡确定性审计核对了前 15 步逐卡 loss，以及第 1、8、15 步的模型、优化器、EMA 等状态，均逐位一致。 [NC 审计](other-optimization/nc-typed-norm-parallel-buckets-deterministic-equivalence.json) · [C 审计](other-optimization/c-update-fusion-deterministic-equivalence.json)
 
 ## 复跑与溯源
+
+全量 OMat24 的单轮训练见 [NC → C 全量复跑](full-omat24/README.md)。
 
 在具备下述环境和原始输入的节点上，先从源码构建选中阶段的扩展和 CUPTI 采集库，再启动复跑。
 

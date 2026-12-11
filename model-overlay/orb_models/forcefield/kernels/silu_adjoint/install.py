@@ -23,8 +23,10 @@ def _register_activation(mlp, input_width, hidden_width, output_width):
 
     @wraps(original)
     def forward(value):
-        if not activation.training or value.ndim != 2 or value.shape[-1] != hidden_width:
-            return original(value)
+        if not activation.training:
+            return ops._native_forward(value, "module_eval", original)
+        if value.ndim != 2 or value.shape[-1] != hidden_width:
+            return ops._native_forward(value, "module_tensor_shape", original)
         return ops.silu(value)
 
     activation.forward = forward

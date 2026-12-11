@@ -9,6 +9,7 @@ from torch.nn.modules import module as module_hooks
 
 from ..ffn_rms_residual.route import _dense, _plain_norm, _stock_forward
 from ..rms_norm_columns import TORCH_COMMIT
+from ..shape_routes import capture_site, record
 
 
 CONFIGS = ((256, 4), (512, 4), (1024, 4), (2048, 8), (4096, 8))
@@ -24,11 +25,21 @@ class _ScaleAdd(torch.autograd.Function):
     @staticmethod
     def forward(ctx, skip, delta, scale, config):
         ctx.set_materialize_grads(False)
+        ctx.audit_site = capture_site()
         if ctx.needs_input_grad[1]:
             ctx.save_for_backward(scale)
         if skip.is_cuda:
+            if skip.numel() == 0:
+                record("edge_ffn_residual", "F", "custom_graph", "empty", (skip, delta, scale))
+                return torch.empty_like(skip)
+            if skip.numel() % 4 == 0 and skip.data_ptr() % 16 == 0 and delta.data_ptr() % 16 == 0:
+                from ..rms_norm_columns.nc_fused_b1 import load_nc_b1_library
+
+                record("edge_ffn_residual", "F", "custom_kernel", "scale_add", (skip, delta, scale))
+                return load_nc_b1_library().scaled_add_fp32(skip, delta, scale)
             from .triton_impl import launch
 
+            record("edge_ffn_residual", "F", "custom_kernel", "scale_add", (skip, delta, scale))
             return launch(skip, delta, scale, config)
         return native(skip, delta, scale)
 
@@ -36,26 +47,29 @@ class _ScaleAdd(torch.autograd.Function):
     def backward(ctx, upstream):
         if upstream is None:
             return None, None, None, None
+        record("edge_ffn_residual", "B1", "custom_graph", "scale_adjoint", (upstream,), site=ctx.audit_site)
         skip_grad = upstream if ctx.needs_input_grad[0] else None
         delta_grad = upstream * ctx.saved_tensors[0] if ctx.needs_input_grad[1] else None
         return skip_grad, delta_grad, None, None
 
 
-def _eligible(skip, delta, scale):
+def _eligible(skip, delta, scale, *, all_rows=False):
     return (torch.version.git_version == TORCH_COMMIT and _HAS_TRITON
             and type(skip) is torch.Tensor and skip.is_cuda and skip.ndim == 2
-            and 65536 < skip.shape[0] <= 131072 and skip.shape[1] == 256
+            and (skip.numel() < 2**31 if all_rows else 65536 < skip.shape[0] <= 131072)
+            and skip.shape[1] == 256
             and type(delta) is torch.Tensor and type(scale) is torch.Tensor
             and delta.shape == skip.shape and scale.ndim == 0 and not scale.requires_grad
             and not torch.is_autocast_enabled("cuda")
             and all(_dense(value, skip.device) for value in (skip, delta, scale)))
 
 
-def scale_add(skip, delta, scale, *, config=(1024, 4)):
+def scale_add(skip, delta, scale, *, config=(1024, 4), all_rows=False):
     """Use one forward launch for guarded FP32 operands and a fixed scalar tensor."""
     if config not in CONFIGS:
         raise ValueError("Unsupported edge residual launch tile")
-    if not _eligible(skip, delta, scale):
+    if not _eligible(skip, delta, scale, all_rows=all_rows):
+        record("edge_ffn_residual", "F", "native", "tensor_guard", (skip, delta, scale))
         return native(skip, delta, scale)
     return _ScaleAdd.apply(skip, delta, scale, config)
 
@@ -84,14 +98,17 @@ def edge_operation():
     """Keep the native edge norm and FFN on the existing pointwise stream."""
     active = 0
     owner = os.getpid()
+    all_rows = os.getenv("E113_TRY_EDGE_RESIDUAL_ALL_ROWS") == "1"
 
     def edge(native_edge_ffn, module, skip):
         nonlocal active
         if not _plain_branch(module):
+            record("edge_ffn_residual", "F", "native", "module_guard", (skip,))
             return native_edge_ffn(module, skip)
         scale = module.edge_scale
         delta = module.edge(module.edge_norm(skip))
-        if not _eligible(skip, delta, scale):
+        if not _eligible(skip, delta, scale, all_rows=all_rows):
+            record("edge_ffn_residual", "F", "native", "tensor_guard", (skip, delta, scale))
             return native(skip, delta, scale)
         active += 1
         return _ScaleAdd.apply(skip, delta, scale, (256, 4))

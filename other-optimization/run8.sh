@@ -68,7 +68,11 @@ args=(--phase "$phase" --gpus 8 --precision fp32 --warmup "$warmup" --steps "$st
       --backend "$backend" --depth 16 --edge-width 256 --expected-parameters 129664253
       --baseline-inputs "$base" --output "$out")
 if [[ "$phase" == c ]]; then
-    parent=${FIELDSENSE_E113_C_PARENT:-"$(dirname -- "$project")/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt"}
+    default_parent="$(dirname -- "$project")/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt"
+    if [[ ! -f "$default_parent" ]]; then
+        default_parent="$(dirname -- "$project")/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt"
+    fi
+    parent=${FIELDSENSE_E113_C_PARENT:-"$default_parent"}
     args+=(--c-parent "$parent" --microbatch-size 32)
     if [[ "$requested_variant" == recommended || "$requested_variant" == recommended-gc ]]; then
         args+=(--c-parent-sha256 0b98085c71c2c08e47a725ba690aa3ac5f6a1132a679581fc8f7aa40d8e0d615)

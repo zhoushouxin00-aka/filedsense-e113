@@ -9,6 +9,7 @@ import torch
 
 from ..ragged_attention.ops import _CompactAttention, compact_attention, native_compact_attention
 from ..ragged_attention.triton_backward import first_vjp
+from ..shape_routes import record
 from . import kernels
 
 
@@ -28,6 +29,7 @@ class _FirstAdjoint(torch.autograd.Function):
         ctx.save_for_backward(qkv, bias, padding, upstream, lengths, offsets, rows, live)
         ctx.warps = warps
         ctx.counts = counts
+        record("c_w32", "B1", "custom_kernel", "dense_first", (qkv, bias, padding, upstream))
         return first_vjp(qkv, bias, padding, upstream.contiguous(), (lengths, offsets, ((32, rows),)),
                          key_bias_only=True, dense=True)
 
@@ -43,6 +45,8 @@ class _FirstAdjoint(torch.autograd.Function):
                            for value, item in zip((qkv, bias, padding), (qkv_direction, bias_direction, pad_direction),
                                                   strict=True))
         if torch.is_grad_enabled():
+            record("c_w32", "B2", "native", "higher_order",
+                   (qkv, bias, padding, upstream, qkv_direction, bias_direction, pad_direction))
             leaves = tuple(value if value.requires_grad else value.detach().requires_grad_()
                            for value in (qkv, bias, padding, upstream))
             result = _reference(*leaves[:3], lengths, offsets, rows, live, triton=False)
@@ -51,6 +55,9 @@ class _FirstAdjoint(torch.autograd.Function):
             if counts is not None:
                 counts["second_higher_order"] += 1
         else:
+            record("c_w32", "B2", "custom_kernel", "dense_second",
+                   (qkv, bias, padding, upstream, qkv_direction, bias_direction, pad_direction),
+                   context=(ctx.warps,))
             grads = kernels.second(qkv, bias, padding, upstream.contiguous(), *directions, lengths, rows,
                                    warps=ctx.warps)
             if counts is not None:
@@ -120,8 +127,12 @@ def attention(qkv, bias, padding, lengths, offsets, rows, live, *, verified_pref
 
 
 class _TrainingRunner:
-    def __init__(self, second_warps):
+    def __init__(self, second_warps, native_prefix, packed_prefix, fuse_prefix_adjoint, strict_bmm):
         self.second_warps = second_warps
+        self.native_prefix = native_prefix
+        self.packed_prefix = packed_prefix
+        self.fuse_prefix_adjoint = fuse_prefix_adjoint
+        self.strict_bmm = strict_bmm
         self.counts = Counter()
 
     def miss(self, reason):
@@ -137,10 +148,23 @@ class _TrainingRunner:
                 reason = "architecture"
         if reason is not None:
             self.miss(reason)
+            record("c_w32", "F", "delegated", reason, (qkv, bias, padding))
             return None
         self.counts["forward_attempted"] += 1
-        result = _DenseAttention.apply(qkv, bias, padding, lengths, offsets, rows, live,
-                                       self.second_warps, self.counts)
+        if self.native_prefix:
+            from .native_prefix import attention as native_prefix_attention
+
+            result = native_prefix_attention(qkv, bias, padding, lengths, live, mask_materialization=True,
+                                             packed_prefix=self.packed_prefix,
+                                             fuse_prefix_adjoint=self.fuse_prefix_adjoint,
+                                             strict_bmm=self.strict_bmm)
+            self.counts["forward_native_prefix"] += 1
+            implementation = "native_prefix_strict_bmm" if self.strict_bmm else "native_prefix_mask"
+            record("c_w32", "F", "custom_graph", implementation, (qkv, bias, padding))
+        else:
+            result = _DenseAttention.apply(qkv, bias, padding, lengths, offsets, rows, live,
+                                           self.second_warps, self.counts)
+            record("c_w32", "F", "custom_kernel", "dense_forward", (qkv, bias, padding))
         self.counts["forward_launched"] += 1
         return result
 
@@ -152,16 +176,25 @@ class _TrainingRunner:
         names = ("first_recorded", "first_terminal", "first_no_upstream", "second_launched", "second_higher_order",
                  "second_no_direction")
         fields.extend(f"{name}={counts[name]}" for name in names)
+        if self.native_prefix:
+            fields.append(f"forward_native_prefix={counts['forward_native_prefix']}")
         fields.extend(f"{name}={value}" for name, value in reasons)
         print(f"E113_C_DENSE_W32 rank={os.getenv('RANK', '0')} " + " ".join(fields)
               + f" second_warps={self.second_warps}", flush=True)
 
 
-def make_training_runner(*, second_warps=8, report=False):
+def make_training_runner(*, second_warps=8, report=False, native_prefix=False, packed_prefix=False,
+                         fuse_prefix_adjoint=False, strict_bmm=False):
     """Create a runner returning None so unsupported calls retain the caller's compact branch."""
     if second_warps not in (4, 8):
         raise ValueError("Dense W32 second derivative supports four or eight warps")
-    runner = _TrainingRunner(second_warps)
+    if packed_prefix and not native_prefix:
+        raise ValueError("Packed W32 planes require the native prefix graph")
+    if fuse_prefix_adjoint and not packed_prefix:
+        raise ValueError("The fused W32 prefix adjoint requires directly packed planes")
+    if strict_bmm and not native_prefix:
+        raise ValueError("The strict W32 BMM trial requires the native prefix graph")
+    runner = _TrainingRunner(second_warps, native_prefix, packed_prefix, fuse_prefix_adjoint, strict_bmm)
     if report:
         owner = os.getpid()
 

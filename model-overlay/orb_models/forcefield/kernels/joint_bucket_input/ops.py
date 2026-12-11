@@ -7,6 +7,7 @@ import torch
 
 from ..attention_edge_readout.ops import validate_edge_readout_layout
 from ..attention_pack.ops import _supported_indices, native_attention_pack
+from ..shape_routes import capture_site, record
 
 
 _FEATURES = 256
@@ -113,6 +114,7 @@ class _EdgeGradientLinks(torch.autograd.Function):
     def forward(ctx, edges, plan):
         ctx.set_materialize_grads(False)
         ctx.plan = plan
+        ctx.audit_site = capture_site()
         # The auxiliary outputs carry only each bucket's gradient shape. Pack
         # reads its values directly from canonical storage, in the old order.
         carriers = tuple(edges.as_strided((rows, width, _FEATURES), (0, 0, 1))
@@ -121,9 +123,12 @@ class _EdgeGradientLinks(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, residual, *parts):
-        if all(part is None for part in parts):
-            return residual, None
         plan = ctx.plan
+        buckets = tuple((rows, width) for rows, width, _, _ in plan.buckets) if ctx.audit_site is not None else ()
+        if all(part is None for part in parts):
+            record("joint_bucket_input_join", "B1", "native", "residual_only", (residual, *parts),
+                   context=buckets, site=ctx.audit_site)
+            return residual, None
         _current(plan)
         device = plan.edge_bucket.device
         if (device.type == "cuda" and not torch.is_grad_enabled()
@@ -132,28 +137,95 @@ class _EdgeGradientLinks(torch.autograd.Function):
                 and (residual is None or _float_tensor(residual, (plan.num_edges, _FEATURES), device))):
             from .triton_impl import launch_join
 
-            return launch_join(residual, parts, plan), None
-        return _torch_join(residual, parts, plan), None
+            joined = launch_join(residual, parts, plan)
+            record("joint_bucket_input_join", "B1", "custom_kernel", "edge_join_verified", (residual, *parts),
+                   context=buckets, site=ctx.audit_site)
+            return joined, None
+        reason = "recorded_native_graph" if torch.is_grad_enabled() else "layout" if device.type == "cuda" else "backend"
+        result = _torch_join(residual, parts, plan)
+        record("joint_bucket_input_join", "B1", "native", reason, (residual, *parts),
+               context=buckets, site=ctx.audit_site)
+        return result, None
+
+
+def _center_cotangent(upstream):
+    center = upstream[:, 0]
+    if (center.is_cuda and _HAS_TRITON and not torch.is_grad_enabled()
+            and 0 < center.numel() < _OFFSET_LIMIT
+            and _float_tensor(center, (center.shape[0], _FEATURES), center.device)
+            and not center._is_zerotensor()):
+        from .triton_impl import launch_center_copy
+
+        return launch_center_copy(center), True
+    return center.contiguous(), False
+
+
+def _native_center_receiver(projected):
+    node = projected.grad_fn
+    if (node is None or node.name() != "AddmmBackward0"
+            or not _float_tensor(projected, (projected.shape[0], _FEATURES), projected.device)
+            or not projected.is_contiguous() or projected._backward_hooks):
+        return False
+    bias, inputs, weight = (edge[0] for edge in node.next_functions)
+    return (all(edge is not None for edge in (bias, inputs, weight))
+            and bias.name() == "torch::autograd::AccumulateGrad"
+            and inputs.name() == "IndexSelectBackward0" and weight.name() == "TBackward0")
+
+
+def _center_view_cotangent(upstream):
+    center = upstream[:, 0]
+    if (not torch.is_grad_enabled() and upstream.is_contiguous()
+            and center.shape[0] > 0 and not center._is_zerotensor()
+            and _float_tensor(upstream, (*upstream.shape[:2], _FEATURES), upstream.device)):
+        # CatBackward's first narrow, followed by UnsqueezeBackward, has this
+        # same layout. The receiving native Linear reads the original storage.
+        return center, True
+    return center.contiguous(), False
 
 
 class _PackBucket(torch.autograd.Function):
     @staticmethod
-    def forward(ctx, center, canonical, carrier, plan, index):
+    def forward(ctx, center, canonical, carrier, plan, index, custom_center_vjp, center_view):
         ctx.set_materialize_grads(False)
+        ctx.custom_center_vjp = custom_center_vjp
+        ctx.center_view = center_view
+        ctx.audit_site = capture_site()
         rows, width, ids, slots = plan.buckets[index]
         if canonical.is_cuda and _float_tensor(center, (rows, _FEATURES), canonical.device):
             from ..attention_pack.triton_impl import launch_pack
 
-            return launch_pack(center, canonical, plan.slot_to_edge[index], width)
+            result = launch_pack(center, canonical, plan.slot_to_edge[index], width)
+            record("joint_bucket_input_pack", "F", "custom_kernel", "pack_verified",
+                   (center, canonical, ids, slots), context=(rows, width))
+            return result
+        record("joint_bucket_input_pack", "F", "native", "center_layout" if canonical.is_cuda else "backend",
+               (center, canonical, ids, slots), context=(rows, width))
         return native_attention_pack(center, canonical, ids, slots, width)
 
     @staticmethod
     def backward(ctx, upstream):
         if upstream is None:
-            return (None,) * 5
+            return (None,) * 7
         needs_center, _, needs_edges = ctx.needs_input_grad[:3]
-        center = upstream[:, 0].contiguous() if needs_center else None
-        return center, None, upstream if needs_edges else None, None, None
+        if needs_center and ctx.center_view:
+            center, retained = _center_view_cotangent(upstream)
+            if retained:
+                route, implementation = "custom_graph", "center_view_native_linear"
+            else:
+                route, implementation = "native", "center_view_upstream_guard"
+        elif needs_center and ctx.custom_center_vjp:
+            center, launched = _center_cotangent(upstream)
+            if launched:
+                route, implementation = "custom_kernel", "center_copy_verified"
+            else:
+                route, implementation = "native", "center_copy_guard"
+        else:
+            center = upstream[:, 0].contiguous() if needs_center else None
+            route, implementation = "native", "center_and_carrier"
+        record("joint_bucket_input_pack", "B1", route, implementation, (upstream,),
+               context=(needs_center, needs_edges), site=ctx.audit_site)
+        # The carrier delivers the original upstream tensor to the shared edge join.
+        return center, None, upstream if needs_edges else None, None, None, None, None
 
 
 @dataclass(frozen=True, eq=False)
@@ -162,22 +234,38 @@ class JointInput:
     residual: torch.Tensor
     carriers: tuple
     plan: InputPlan
+    custom_center_vjp: bool = False
+    retain_center_view: bool = False
 
     def pack(self, projected, index):
         """Run one original pack at its normal position in the bucket loop."""
         _current(self.plan)
-        return _PackBucket.apply(projected, self.canonical, self.carriers[index], self.plan, index)
+        center_view = self.retain_center_view and _native_center_receiver(projected)
+        return _PackBucket.apply(projected, self.canonical, self.carriers[index], self.plan, index,
+                                 self.custom_center_vjp, center_view)
 
 
-def begin_joint_input(edges, plan, *, verified_private_input=False):
+def begin_joint_input(edges, plan, *, verified_private_input=False, custom_center_vjp=False, retain_center_view=False):
     """Return a local-only input link, or None so the caller can run its existing path."""
-    if (not verified_private_input or type(plan) is not InputPlan or not plan.stable()
-            or not _float_tensor(edges, (plan.num_edges, _FEATURES), plan.edge_bucket.device)
-            or not edges.is_contiguous() or not edges.requires_grad or not torch.is_grad_enabled()
-            or torch.compiler.is_compiling() or torch.is_autocast_enabled(edges.device.type)
-            or (edges.is_cuda and (not _HAS_TRITON or torch.backends.cuda.matmul.allow_tf32
-                                    or torch.get_float32_matmul_precision() != "highest"))):
-        return None
-    plan.wait()
-    residual, *carriers = _EdgeGradientLinks.apply(edges, plan)
-    return JointInput(edges.detach(), residual, tuple(carriers), plan)
+    if custom_center_vjp and retain_center_view:
+        raise ValueError("Choose one joint-center VJP trial")
+    if not verified_private_input:
+        reason = "private_input_unverified"
+    elif type(plan) is not InputPlan or not plan.stable():
+        reason = "plan_unavailable_or_stale"
+    elif (not _float_tensor(edges, (plan.num_edges, _FEATURES), plan.edge_bucket.device)
+          or not edges.is_contiguous()):
+        reason = "edge_layout"
+    elif not edges.requires_grad or not torch.is_grad_enabled() or torch.compiler.is_compiling():
+        reason = "autograd_or_compilation"
+    elif (torch.is_autocast_enabled(edges.device.type)
+          or (edges.is_cuda and (not _HAS_TRITON or torch.backends.cuda.matmul.allow_tf32
+                                  or torch.get_float32_matmul_precision() != "highest"))):
+        reason = "precision_or_backend"
+    else:
+        plan.wait()
+        residual, *carriers = _EdgeGradientLinks.apply(edges, plan)
+        record("joint_bucket_input_link", "F", "custom_graph", "private_input_carriers", (edges, *carriers))
+        return JointInput(edges.detach(), residual, tuple(carriers), plan, custom_center_vjp, retain_center_view)
+    record("joint_bucket_input_link", "F", "delegated", reason, (edges,))
+    return None

@@ -3,6 +3,7 @@
 import torch
 
 from ..ffn_gate_op import _GateBackward, _reference_backward, ffn_gate, reference
+from ..shape_routes import capture_site, enabled, record, restore_site
 
 
 def _can_fuse(gradient):
@@ -18,14 +19,18 @@ class _GateWithProjectedOutput(torch.autograd.Function):
             # The fused W1 forward passes the detached H as metadata. The
             # only differentiable input is still the native Addmm result.
             output, = prefilled
+            record("c_gate_accum", "F", "custom_kernel", "prefilled_gate", (projected,))
         elif projected.is_cuda:
             from ..ffn_gate.triton_kernel import forward
 
             output = forward(projected)
+            record("c_gate_accum", "F", "custom_graph", "gate_with_projection_output", (projected,))
         else:
             output = reference(projected)
+            record("c_gate_accum", "F", "native", "device", (projected,))
         projected_output = projected.view_as(projected)
         ctx.set_materialize_grads(False)
+        ctx.audit_site = capture_site()
         # Saving this output routes the first VJP's projected-input gradient
         # back to this node along with the direct gradient of the gate result.
         ctx.save_for_backward(projected_output)
@@ -45,9 +50,17 @@ class _GateWithProjectedOutput(torch.autograd.Function):
                 and _can_fuse(projected_adjoint) and projected_adjoint.is_contiguous()):
             from .triton_impl import accumulate_first_vjp
 
+            record("c_gate_accum", "B1", "custom_kernel", "accumulate_first",
+                   (projected, upstream, projected_adjoint), site=ctx.audit_site or ())
             return accumulate_first_vjp(projected, upstream, projected_adjoint)
+        record("c_gate_accum", "B1", "delegated", "separate_first",
+               (projected, upstream, projected_adjoint), site=ctx.audit_site or ())
         if projected.is_cuda and upstream.layout == torch.strided:
-            direct = _GateBackward.apply(projected, upstream)
+            if enabled():
+                with restore_site(ctx.audit_site or ()):
+                    direct = _GateBackward.apply(projected, upstream)
+            else:
+                direct = _GateBackward.apply(projected, upstream)
         else:
             direct = _reference_backward(projected, upstream)
         return direct if projected_adjoint is None else direct + projected_adjoint
@@ -61,6 +74,7 @@ def ffn_gate_accum(projected, standard=False):
             or not projected.is_contiguous() or projected.is_neg() or projected.is_conj()
             or projected._is_zerotensor() or torch.is_autocast_enabled("cuda")
             or not torch.is_grad_enabled() or not projected.requires_grad):
+        record("c_gate_accum", "F", "delegated", "runtime_guard", (projected,))
         return ffn_gate(projected, standard)
     output, _ = _GateWithProjectedOutput.apply(projected)
     return output

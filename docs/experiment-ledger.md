@@ -1,0 +1,67 @@
+# FieldSense E113 代码演进、分支与实验目录总台账
+
+本文件将 `filedsense-e113`（含同级拼写修正软链 `fieldsense-e113`）内的 Git 分支/里程碑提交与仓库外实验存储目录（统一位于 `<experiments>/fieldsense/`）建立一一映射。所有冗余子工作树已清理，仅保留单一干净根检出。
+
+## 1. 仓库分支与里程碑标签布局
+
+| 分支 / 标签 | 基线谱系 | 核心定位 |
+| --- | --- | --- |
+| `full-omat24-kernels`（当前默认检出） / `stable-full-omat24-1p5x` | `ec9d44c → b3a728e → HEAD` | 全量 OMat24 稳定 `≥1.50×` 严格 FP32 最终配方（`--stable-1p5x`，根治 NC Loss 突变，已剔除全部未入选实验草稿） |
+| `full-omat24-before-kernels` | `5ca689a → 04ffe2f` | 全量 OMat24 `Before` 对照基线（T16/T17 分卡、绑核与运行时优化，无自定义算子） |
+| `main` / `stable-kernels` | `ec9d44c` | 1M 子集短窗复验过的 NC R131（`~588–590 ms/step`）、C R123/R132（`~779–783 ms/step`）算子基线 |
+| `baseline-before-kernels` | `5ca689a` | 1M 子集 T16/T17 分卡与运行时优化基线（NC `~780 ms/step`，C `~1,066 ms/step`） |
+| `original-baseline-130m` | `9939060` | 原始 8 卡严格 FP32 训练基线（NC `998.26 ms/step`，C `1,633.93 ms/step`） |
+| `public-original-baseline` | `9939060 → 0266ce5` | 基于 `9939060` 打包的便携公开原始基线（内置冻结源码、`pet-statistics.json`、`uv.lock`、脱敏配置及离线 CPU/GPU `smoke.py`/`train.py` 入口） |
+| `standalone` | `ce85de1 → 1a59cce` | 独立 `uv` 锁定环境的 E113 1% OMat24 两阶段训练、模型导出、评测与 ASE 弛豫推理工程 |
+
+清理前包含过程排障分支与未入选实验算子草稿的完整历史快照已封存于 `<experiments>/fieldsense/filedsense-e113-pre-cleanup-20261211.bundle`。
+
+## 2. 里程碑提交演进表
+
+| 提交 | 解决的问题 | 做法与实测结果 |
+| --- | --- | --- |
+| `9939060` | 原始八卡训练速度基线 | 固定原始 ORB 建图与默认 DDP 基线：NC `998.26 ms/step`，C `1,633.93 ms/step` |
+| `0266ce5` (`public-original-baseline`) | 原始基线外部便携复现 | 内置冻结模型源码与 `pet-statistics.json`、`uv.lock` 依赖锁、路径脱敏及 `scripts/{smoke,train}.py` 独立入口 |
+| `5ca689a` | 分卡、绑核与通信收益 | 封存 T16/T17 与运行时优化（Before kernel）：NC `~780 ms/step`，C `~1,066 ms/step` |
+| `ec9d44c` | 自定义算子短窗加速收益 | 封存 NC R131、C R123/R132（After kernel）：短窗 NC `~588–590 ms/step`，C `~779–783 ms/step` |
+| `3b78f21` / `a23998d` | 扩展至全量 OMat24 单轮入口 | 新增 `full-omat24/`，按 NC `98,462` 步 → C `196,924` 步执行 |
+| `99599da` / `5cbde78` | Before/After 共用全量分卡 | 生成两版共享的全量 rank 归属表，扩展 T16/T17 原则 |
+| `d492e76` / `be2bfb5` | 第 1,001 步后与尾批分卡一致性 | 统一步级分配规则并核验第 1、50、1000、1001 步与尾批配额 |
+| `e87406c` / `525d4ad` | 后段样本逐卡读取校验 | 八卡后段短测核验原始布局第 `8,193–8,195` 步 |
+| `e47c528` / `566a01e` | 跨运行目录数据指纹配对 | 改为规范化分片信息指纹，消除运行目录路径差异 |
+| `7c9beca` / `fbb09e2` | 中断续跑与逐卡计时完整性 | 仅从八卡计时均完整的 checkpoint 恢复并续写后缀 |
+| `690ddc2` / `72d542c` | Triton 远程缓存引发慢步空窗 | 切换至节点本地 `/tmp` Triton 缓存，代表慢步 GPU 空窗降至 `~1 ms` |
+| `04ffe2f` / `b3a728e` | 全量正式长跑对账封存 | Before 中位 `797 ms/step`（稳定跑至 `64,320` 步）；初版 After 中位 `601 ms/step`，`22,772` 步起出现 Loss 突变 |
+| `stable-full-omat24-1p5x`（`full-omat24-kernels` 顶层提交） | 根治全量 NC Loss 突变并达成热机 `≥1.50×` 端到端加速 | 修复非自伴随 Attention F/B1 与末层 1Q/64Q 梯度漂移（全局梯度相对 L2 漂移从 `1.15e-3` 降至 `9.19e-7`），叠加严格 FP32 CUDA 融合算子、DataLoader 并发 LMDB 预热与无阻塞步内校验（`--stable-1p5x`），完成 `1→50,000` 步零尖峰贴合长训，热机稳态 8 卡步时 **`p50 = 530.95 ms`（`1.503×`）、`mean = 532.87 ms`（`1.519×`）** |
+
+## 3. 全量 NC Loss 突变根因与 `--stable-1p5x` 最终验收摘要
+
+### 3.1 突变根因（`diagnostics/nc_spike/gradient_drift_probe.py` 32 批 × 8 卡实测）
+1. **主因（Attention 前向/反传非自伴随梯度漂移）**：旧加速版 `ragged_attention` 前向走 CUTLASS `OpMultiplyAddFastF32` SIMT FMHA，而反传走 Triton IEEE FP32 `_ghost_backward`（且 `3a35aed` 的 `ragged-nc-dense` 反传走 PyTorch CUTLASS B1，与前向的 exp2/log2 softmax 路径同样不自伴随），单步造成全局梯度相对 L2 误差 **`1.15e-3`**，经 2 万余步累积将深层注意力与门控权重推入病态尖峰区。改用与前向严格同源的 CUTLASS `Core32` 自伴随 varlen ghost 反传（`ghost_cutlass_b1.cu`）后，单步梯度误差直降 3 个数量级。
+2. **次因（末层 `final_center_attention` 1-Query 与 64-Query 填充路径偏差）**：旧版 `final-center-nc` 对 `W32/W64` 使用 1-query kernel，对 `W96..W256` 回退 64-query 填充 FMHA。开启 `nc-center-1q-all-widths` 统一全桶宽精确 1-query 路径并恢复 `edge-gate-bias-exact`（`--fmad=false --ftz=false`）后，32 批全局梯度相对 L2 误差降至 **`9.191e-7`（`< 1e-6`）**，单步 Loss 相对误差 **`7.88e-8`**。
+
+### 3.2 全量 OMat24 严格 FP32 长训贴合与热机 `≥1.50x` 测速记录（`e113-full-t16-t17-20261208/runs-formal-orb-t16-guarded/`）
+
+| 运行目录 | 步数区间 | 有序样本指纹核验 | 相对 `Before` (`04ffe2f`) Loss 贴合度 | 热机稳态 8 卡端到端步时与加速比 |
+| --- | --- | --- | --- | --- |
+| `kernels-stable-1p5x-fresh-20k` | `1 → 20,000`（从头初始化） | `160,000 / 160,000` 零偏差 | 整体均值差 **`-0.12%`**（后 5k 步 `+0.23%`），20k 参数 L2 偏移 `0.2962`（优于 `b3a7` `0.3944`） | 保存 `5k/10k/15k/20k` 检查点 |
+| `kernels-stable-1p5x-from-before20k` | `20,001 → 45,000`（跨越全部 7 个历史尖峰点） | `200,000 / 200,000` 零偏差 | **全程零尖峰**；整体均值差 `< 0.1%`，逐步中位相对差 `3.75%`，45k 末步 `2.154e-4` vs `2.101e-4` | 保存 `25k/30k/35k/40k/45k` 检查点（旧同步版 `532.84 ms`，`1.495x`） |
+| `kernels-stable-1p5x-45k-to-50k` | `45,001 → 50,000`（45k 续训） | `40,000 / 40,000` 零偏差 | **全程零尖峰**；逐步中位相对差收敛至 **`2.46%`**（均值 `3.32%`），50k 末步 `1.761e-4` vs `1.845e-4` | 保存 `50k` 检查点（冷页预热轮） |
+| `kernels-stable-1p5x-warm-45k-to-47k` | `45,001 → 47,000`（`--stable-1p5x` 同口径热缓存正式验收） | `16,000 / 16,000` 零偏差 | 逐步中位相对差 **`2.79%`**，末步 `1.8476e-4` vs `1.8431e-4`（`+0.24%`） | 稳态 1,800 步 **`p50 = 530.95 ms` vs `797.94 ms`（`1.5029x`）**；**`mean = 532.87 ms` vs `809.46 ms`（`1.5191x`）**；全 2,000 步 `p50 = 530.44 ms`（**`1.5050x`**） |
+| `kernels-stable-1p5x-warm-20k-to-23k` | `20,001 → 23,000`（跨 `21,253` 与 `22,772` 尖峰区复验） | `24,000 / 24,000` 零偏差 | **全程零尖峰**；逐步中位相对差 `4.72%` | `8gpu-host-a` 稳态 `p50 = 535.22 ms`，`p10 = 509.24 ms` |
+
+Nsight Systems 8 卡稳态剖析（`diagnostics/nsys-nc-20261211/nsys-stable-1p5x-final.json`）：`data_wait = 0.32 ms/step`，GPU 活跃占比 **`94.92%`**（纯计算占比 **`94.14%`**），暴露非重叠 NCCL 通信仅 **`4.12 ms/step`**。
+
+## 4. 仓库外实验记录目录索引（`~/mlip/experiments/fieldsense/`）
+
+| 实验目录 | 对应阶段与保存产物 |
+| --- | --- |
+| `fieldsense-scaling-20261201` | 12/01 不同参数规模对比与 131M E113 原始 NC/C 性能采集（含 C 短测父权重 `step-00000015.pt`） |
+| `fieldsense-balance-20261202` | 12/02 T1–T30 千步负载均衡搜索、T16/T17 参考轨迹及早期算子探索记录（原家目录迁入，已封存未提交补丁） |
+| `fieldsense-e113-original-baseline` / `fieldsense-e113-baseline` | 12/04 导入主仓库前两版里程碑提交的早期归档包与 `.bundle` |
+| `fieldsense-e113-alignment-20261204` / `fieldsense-e113-alignment-131m-20261204` | 12/04 1M 子集 26M 与 131M Before/After 训练对齐记录 |
+| `fieldsense-e113-c-ema7888-gpu-20261207` | 12/07 C 阶段从第 7,888 步 EMA 同序 T17 样本复跑对照（短测 `1,060 → 818 ms`） |
+| `fieldsense-e113-nc10-c5-20261208` / `fieldsense-e113-native-nc10-c5-20261208` | 12/08 1M 子集 NC 10 轮 / C 5 轮长训适配与原生策略重跑（后者已从家目录迁入统一归档） |
+| `e113-full-t16-t17-20261208` | 12/08–12/10 全量 OMat24 T16/T17 正式对照、各轮突变前/后封存 checkpoint（`preserved-*`）与审计 JSON |
+| `e113-kda-spot-20261209` | 12/09–12/10 竞价节点逐算子精度/SASS 审计、全量 shape 守卫核验与单卡 Nsight 剖析（脚本与报告已合入 `diagnostics/operator_audit/`） |
+| `e113-standalone-20261210` | 12/10 独立打包复现工程原始运行目录（Git 历史已完整导入本仓库 `standalone` 分支与 `.worktrees/standalone`） |

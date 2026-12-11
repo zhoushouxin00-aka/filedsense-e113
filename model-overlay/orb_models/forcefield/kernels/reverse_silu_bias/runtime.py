@@ -15,6 +15,8 @@ from torch.nn import functional as F
 from torch.nn.modules import module as module_hooks
 from torch.utils._python_dispatch import is_in_torch_dispatch_mode
 
+from ..rms_norm_columns.nc_fused_b1 import fast_linear
+
 
 _TORCH_COMMIT = "70d99e998b4955e0049d13a98d77ae1b14db1f45"
 _WIDTH = 512
@@ -122,7 +124,7 @@ class _Route:
             return self._miss("grad_mode", mlp, value)
         if type(value) is not torch.Tensor or not value.is_cuda or value.ndim != 2:
             return self._miss("input", mlp, value)
-        if value.shape[1] != _WIDTH or not 65536 <= value.shape[0] <= 131072:
+        if value.shape[1] != _WIDTH or not 1024 <= value.shape[0] <= 524288:
             return self._miss("shape", mlp, value)
         if (torch.is_autocast_enabled("cuda") or torch.get_float32_matmul_precision() != "highest"
                 or torch.backends.cuda.matmul.allow_tf32):
@@ -154,7 +156,7 @@ class _Route:
 
         hidden = self.operators.linear_silu(value, first.weight, first.bias, True)
         self.forward_counts["f_accepted"] += 1
-        return final(hidden)
+        return fast_linear(hidden, final.weight, final.bias)
 
     def snapshot(self):
         native = dict(zip(_NATIVE_COUNTS, self.operators.counts(), strict=True))

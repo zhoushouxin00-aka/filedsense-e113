@@ -18,14 +18,25 @@ fi
 export FIELDSENSE_E113_KERNEL_MODE=$kernel_mode
 export FIELDSENSE_E113_PEAK_WINDOW=26:45
 export FIELDSENSE_TRACE_RANK=0
-export FIELDSENSE_E113_REFERENCE_ROOT=${FIELDSENSE_E113_REFERENCE_ROOT:-"$workspace/fieldsense-balance-20261202/long-balance/runs"}
+default_exp_root="$workspace/mlip/experiments/fieldsense"
+if [[ -d "$default_exp_root/fieldsense-balance-20261202/long-balance/runs" ]]; then
+    default_ref_root="$default_exp_root/fieldsense-balance-20261202/long-balance/runs"
+else
+    default_ref_root="$workspace/fieldsense-balance-20261202/long-balance/runs"
+fi
+export FIELDSENSE_E113_REFERENCE_ROOT=${FIELDSENSE_E113_REFERENCE_ROOT:-"$default_ref_root"}
 
 variant=recommended
 trial=trial-016-nc8-expanded-slot
 if [[ $phase == c ]]; then
     variant=recommended-gc
     trial=trial-017-c8-whole-w1-history
-    export FIELDSENSE_E113_C_PARENT=${FIELDSENSE_E113_C_PARENT:-"$workspace/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt"}
+    if [[ -f "$default_exp_root/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt" ]]; then
+        default_c_parent="$default_exp_root/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt"
+    else
+        default_c_parent="$workspace/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc/checkpoints/ema/step-00000015.pt"
+    fi
+    export FIELDSENSE_E113_C_PARENT=${FIELDSENSE_E113_C_PARENT:-"$default_c_parent"}
 fi
 
 for rank in {0..7}; do
