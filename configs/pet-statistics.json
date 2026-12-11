@@ -1,0 +1,1025 @@
+{
+  "train_count": 1009850,
+  "atom_count": 18803341,
+  "units": {
+    "energy": "eV",
+    "force": "eV/angstrom",
+    "stress": "eV/angstrom^3"
+  },
+  "pet_native": {
+    "element_references": [
+      0.0,
+      -2.949356403975359,
+      0.027218617177523007,
+      -2.0931102520533234,
+      -3.075896172815256,
+      -6.148839980957783,
+      -7.428485122057485,
+      -7.8737021437023715,
+      -7.138275609509524,
+      -4.799199872434511,
+      0.6689172381537254,
+      -1.3660471335703601,
+      -1.3569029748549888,
+      -3.6757192228394686,
+      -5.199296556789301,
+      -5.302237302123111,
+      -5.37986527643,
+      -3.1477658103295894,
+      11.629343457466307,
+      -0.8266487520936227,
+      -2.252750843349578,
+      -6.572504031702884,
+      -7.932439286637074,
+      -8.239387771560919,
+      -8.012050139745794,
+      -7.897638442513219,
+      -7.025282278343603,
+      -6.045197160815552,
+      -5.023223339167566,
+      -2.972222271709232,
+      -0.8944343050042151,
+      -2.892081649662507,
+      -4.36259012344046,
+      -4.628855010899459,
+      -4.493752550562178,
+      -2.5978161348222772,
+      0.0,
+      -1.1142959338655565,
+      -2.098495937685973,
+      -6.511225499102173,
+      -8.417924832373378,
+      -9.345291779227852,
+      -9.24447888767931,
+      -9.074123955729176,
+      -8.279576568528597,
+      -7.139130983289594,
+      -5.4262504544770485,
+      -2.135437875599254,
+      -0.3804832514190652,
+      -2.2679730471439457,
+      -3.744431753275974,
+      -3.9297259804490037,
+      -3.757856428583133,
+      -2.079067867114261,
+      4.627745388509477,
+      -1.2497890364929323,
+      -2.3118625639751453,
+      -5.226040514027786,
+      -6.52960229490459,
+      -5.109757874151542,
+      -5.084429595169259,
+      -5.174715663879807,
+      -4.919978217745848,
+      -10.082940564282797,
+      -13.658717511099619,
+      -4.813767260644521,
+      -4.794740609091894,
+      -4.740026248554986,
+      -4.6662797071358835,
+      -4.542082278933542,
+      -5.754818276088168,
+      -4.713400777910618,
+      -9.74320629727599,
+      -10.638133510323097,
+      -10.719606550144585,
+      -10.308780498894562,
+      -9.43899080295549,
+      -8.262061182652106,
+      -6.319143103545214,
+      -3.1660678910036757,
+      0.15830502379325745,
+      -1.9424891137295037,
+      -3.1487956082229562,
+      -3.674299543576888,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      -4.763470233614624,
+      -8.093456397293403,
+      -10.534582720367572,
+      -12.7159254430022,
+      -13.513191826331898,
+      -14.570936427395287,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "energy_residual_per_atom_rms": 0.756921686202389
+  },
+  "allscaip_per_atom": {
+    "element_references": [
+      0.0,
+      -3.0451428408683747,
+      -0.09215763750269446,
+      -2.076878083194618,
+      -2.8604185638304997,
+      -5.581555588529461,
+      -6.976720260455855,
+      -7.589370021296956,
+      -6.839178593200831,
+      -4.504453712019881,
+      -1.1711864816994808,
+      -1.2696010854728481,
+      -1.2808584932409453,
+      -3.540881253887906,
+      -5.165086496359593,
+      -5.262563586565108,
+      -5.162396642060734,
+      -2.9456308171603585,
+      0.7475310419870048,
+      -0.5302477366968192,
+      -1.924224445347834,
+      -6.366551346331104,
+      -7.769141955545126,
+      -8.13437278329468,
+      -8.003237091148517,
+      -7.952064418841145,
+      -6.962039608374928,
+      -5.917466236015541,
+      -4.843385829756613,
+      -2.9099087843077904,
+      -0.9246389564178346,
+      -2.843024471667202,
+      -4.333379833966854,
+      -4.5871595113323185,
+      -4.343862654094733,
+      -2.3884490404087435,
+      3.539035731137119e-11,
+      -0.906883039961623,
+      -1.992021168566189,
+      -6.506276013977596,
+      -8.42257153423556,
+      -9.014357531869134,
+      -9.177940237093313,
+      -8.95689968101254,
+      -8.009300342574335,
+      -6.870919363501192,
+      -5.206989636457406,
+      -2.0898169217939557,
+      -0.3017257100946889,
+      -2.248825967050654,
+      -3.740293677541512,
+      -3.910465878184222,
+      -3.5823278604685638,
+      -1.8995909941242899,
+      14.853676779739466,
+      -0.9718085519474033,
+      -2.0089070967933584,
+      -5.004633363489919,
+      -6.508896427582938,
+      -4.8919410718136795,
+      -4.861462026458185,
+      -4.931440015252543,
+      -4.786710507530137,
+      -10.437981629563147,
+      -13.833812322420957,
+      -4.783591054659723,
+      -4.51356478669382,
+      -4.48408572840237,
+      -4.453286044502228,
+      -4.496925065573879,
+      -5.0276375496590635,
+      -4.450976862689271,
+      -9.287591237093153,
+      -10.648455181419571,
+      -10.509303768118624,
+      -10.162851668966331,
+      -9.182152560880706,
+      -7.9328287596640505,
+      -6.0758805466531305,
+      -3.0338630697784574,
+      0.1799750862748435,
+      -1.9610205915703802,
+      -3.134738020904581,
+      -3.5932147491102966,
+      1.0815348616688425e-11,
+      -1.8980372828991676e-11,
+      4.4281467381779294e-11,
+      4.218847493575595e-15,
+      0.0,
+      -4.4731737025835026,
+      -7.911690904773381,
+      -10.132222403700334,
+      -12.456776609235645,
+      -13.49918871034452,
+      -14.34991163881586,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "energy_residual_per_atom_rms": 0.7373145837052804
+  },
+  "force_component_rms": 2.819273232281288,
+  "stress_component_rms": 0.054621378929797154,
+  "virial_per_atom_component_rms": 1.4310354367055127,
+  "per_element": [
+    {
+      "z": 1,
+      "atoms": 261271,
+      "structures": 37950,
+      "force_component_rms": 4.356922928440211,
+      "missing_fallback": false
+    },
+    {
+      "z": 2,
+      "atoms": 86,
+      "structures": 4,
+      "force_component_rms": 0.2892689941227685,
+      "missing_fallback": false
+    },
+    {
+      "z": 3,
+      "atoms": 373646,
+      "structures": 58743,
+      "force_component_rms": 1.2987684830927126,
+      "missing_fallback": false
+    },
+    {
+      "z": 4,
+      "atoms": 213742,
+      "structures": 36582,
+      "force_component_rms": 2.3104211338099256,
+      "missing_fallback": false
+    },
+    {
+      "z": 5,
+      "atoms": 151365,
+      "structures": 22891,
+      "force_component_rms": 5.281116793863665,
+      "missing_fallback": false
+    },
+    {
+      "z": 6,
+      "atoms": 156019,
+      "structures": 26798,
+      "force_component_rms": 5.308753359321883,
+      "missing_fallback": false
+    },
+    {
+      "z": 7,
+      "atoms": 258810,
+      "structures": 42786,
+      "force_component_rms": 5.193168465980193,
+      "missing_fallback": false
+    },
+    {
+      "z": 8,
+      "atoms": 743899,
+      "structures": 68812,
+      "force_component_rms": 6.041376523000267,
+      "missing_fallback": false
+    },
+    {
+      "z": 9,
+      "atoms": 266948,
+      "structures": 32186,
+      "force_component_rms": 3.760356082196975,
+      "missing_fallback": false
+    },
+    {
+      "z": 10,
+      "atoms": 6,
+      "structures": 2,
+      "force_component_rms": 0.21455981300531032,
+      "missing_fallback": false
+    },
+    {
+      "z": 11,
+      "atoms": 229559,
+      "structures": 38572,
+      "force_component_rms": 1.160840988669243,
+      "missing_fallback": false
+    },
+    {
+      "z": 12,
+      "atoms": 354618,
+      "structures": 56120,
+      "force_component_rms": 1.6915629038081033,
+      "missing_fallback": false
+    },
+    {
+      "z": 13,
+      "atoms": 345071,
+      "structures": 54362,
+      "force_component_rms": 2.26834894797665,
+      "missing_fallback": false
+    },
+    {
+      "z": 14,
+      "atoms": 274002,
+      "structures": 44620,
+      "force_component_rms": 3.378642004372862,
+      "missing_fallback": false
+    },
+    {
+      "z": 15,
+      "atoms": 292907,
+      "structures": 49328,
+      "force_component_rms": 4.1580738216697215,
+      "missing_fallback": false
+    },
+    {
+      "z": 16,
+      "atoms": 398275,
+      "structures": 47444,
+      "force_component_rms": 2.5267752651966315,
+      "missing_fallback": false
+    },
+    {
+      "z": 17,
+      "atoms": 362557,
+      "structures": 47481,
+      "force_component_rms": 1.6588488412958966,
+      "missing_fallback": false
+    },
+    {
+      "z": 18,
+      "atoms": 32,
+      "structures": 5,
+      "force_component_rms": 7.728216601466766,
+      "missing_fallback": false
+    },
+    {
+      "z": 19,
+      "atoms": 306977,
+      "structures": 61726,
+      "force_component_rms": 1.147307931233239,
+      "missing_fallback": false
+    },
+    {
+      "z": 20,
+      "atoms": 288868,
+      "structures": 56863,
+      "force_component_rms": 1.647073617401536,
+      "missing_fallback": false
+    },
+    {
+      "z": 21,
+      "atoms": 241038,
+      "structures": 47202,
+      "force_component_rms": 1.6754039232131694,
+      "missing_fallback": false
+    },
+    {
+      "z": 22,
+      "atoms": 96874,
+      "structures": 21829,
+      "force_component_rms": 3.2895154578795167,
+      "missing_fallback": false
+    },
+    {
+      "z": 23,
+      "atoms": 79745,
+      "structures": 19746,
+      "force_component_rms": 3.458570447696367,
+      "missing_fallback": false
+    },
+    {
+      "z": 24,
+      "atoms": 126666,
+      "structures": 31501,
+      "force_component_rms": 2.938549209996288,
+      "missing_fallback": false
+    },
+    {
+      "z": 25,
+      "atoms": 136610,
+      "structures": 32905,
+      "force_component_rms": 3.2486457440253167,
+      "missing_fallback": false
+    },
+    {
+      "z": 26,
+      "atoms": 143455,
+      "structures": 35016,
+      "force_component_rms": 3.514869347236248,
+      "missing_fallback": false
+    },
+    {
+      "z": 27,
+      "atoms": 175670,
+      "structures": 41506,
+      "force_component_rms": 3.5413319143630417,
+      "missing_fallback": false
+    },
+    {
+      "z": 28,
+      "atoms": 229485,
+      "structures": 46309,
+      "force_component_rms": 3.5438352823606034,
+      "missing_fallback": false
+    },
+    {
+      "z": 29,
+      "atoms": 270620,
+      "structures": 54632,
+      "force_component_rms": 2.9284650009432482,
+      "missing_fallback": false
+    },
+    {
+      "z": 30,
+      "atoms": 287312,
+      "structures": 51794,
+      "force_component_rms": 1.892990878744714,
+      "missing_fallback": false
+    },
+    {
+      "z": 31,
+      "atoms": 294101,
+      "structures": 50571,
+      "force_component_rms": 2.3230819315330478,
+      "missing_fallback": false
+    },
+    {
+      "z": 32,
+      "atoms": 208848,
+      "structures": 39588,
+      "force_component_rms": 2.5361561293180896,
+      "missing_fallback": false
+    },
+    {
+      "z": 33,
+      "atoms": 275607,
+      "structures": 46465,
+      "force_component_rms": 2.342929893096814,
+      "missing_fallback": false
+    },
+    {
+      "z": 34,
+      "atoms": 458778,
+      "structures": 60003,
+      "force_component_rms": 2.1199184033589304,
+      "missing_fallback": false
+    },
+    {
+      "z": 35,
+      "atoms": 353525,
+      "structures": 47070,
+      "force_component_rms": 1.5009124684328623,
+      "missing_fallback": false
+    },
+    {
+      "z": 36,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 37,
+      "atoms": 184918,
+      "structures": 33004,
+      "force_component_rms": 1.0416592382652903,
+      "missing_fallback": false
+    },
+    {
+      "z": 38,
+      "atoms": 155886,
+      "structures": 34147,
+      "force_component_rms": 1.2679005724700876,
+      "missing_fallback": false
+    },
+    {
+      "z": 39,
+      "atoms": 225807,
+      "structures": 46467,
+      "force_component_rms": 1.4253986915443992,
+      "missing_fallback": false
+    },
+    {
+      "z": 40,
+      "atoms": 146520,
+      "structures": 33153,
+      "force_component_rms": 2.0784153269063963,
+      "missing_fallback": false
+    },
+    {
+      "z": 41,
+      "atoms": 95680,
+      "structures": 20099,
+      "force_component_rms": 4.568763718340734,
+      "missing_fallback": false
+    },
+    {
+      "z": 42,
+      "atoms": 135040,
+      "structures": 30239,
+      "force_component_rms": 3.6680441900215563,
+      "missing_fallback": false
+    },
+    {
+      "z": 43,
+      "atoms": 136376,
+      "structures": 32461,
+      "force_component_rms": 3.2550926561367266,
+      "missing_fallback": false
+    },
+    {
+      "z": 44,
+      "atoms": 174852,
+      "structures": 38855,
+      "force_component_rms": 3.4529964057937064,
+      "missing_fallback": false
+    },
+    {
+      "z": 45,
+      "atoms": 259369,
+      "structures": 50057,
+      "force_component_rms": 3.174386909711348,
+      "missing_fallback": false
+    },
+    {
+      "z": 46,
+      "atoms": 367587,
+      "structures": 51715,
+      "force_component_rms": 2.315796701275872,
+      "missing_fallback": false
+    },
+    {
+      "z": 47,
+      "atoms": 338085,
+      "structures": 59521,
+      "force_component_rms": 2.0988136866578038,
+      "missing_fallback": false
+    },
+    {
+      "z": 48,
+      "atoms": 359993,
+      "structures": 61174,
+      "force_component_rms": 2.191838106745208,
+      "missing_fallback": false
+    },
+    {
+      "z": 49,
+      "atoms": 353631,
+      "structures": 63255,
+      "force_component_rms": 1.9202658749440575,
+      "missing_fallback": false
+    },
+    {
+      "z": 50,
+      "atoms": 230162,
+      "structures": 41334,
+      "force_component_rms": 1.9362808528426363,
+      "missing_fallback": false
+    },
+    {
+      "z": 51,
+      "atoms": 287111,
+      "structures": 49012,
+      "force_component_rms": 2.0215520528860598,
+      "missing_fallback": false
+    },
+    {
+      "z": 52,
+      "atoms": 385910,
+      "structures": 55944,
+      "force_component_rms": 1.6975047430420345,
+      "missing_fallback": false
+    },
+    {
+      "z": 53,
+      "atoms": 260264,
+      "structures": 35364,
+      "force_component_rms": 1.4235417272156947,
+      "missing_fallback": false
+    },
+    {
+      "z": 54,
+      "atoms": 34,
+      "structures": 8,
+      "force_component_rms": 1.2335324794683518,
+      "missing_fallback": false
+    },
+    {
+      "z": 55,
+      "atoms": 189746,
+      "structures": 37829,
+      "force_component_rms": 1.300431512773468,
+      "missing_fallback": false
+    },
+    {
+      "z": 56,
+      "atoms": 266758,
+      "structures": 50020,
+      "force_component_rms": 1.8046886767260593,
+      "missing_fallback": false
+    },
+    {
+      "z": 57,
+      "atoms": 362988,
+      "structures": 66329,
+      "force_component_rms": 1.8065665245408014,
+      "missing_fallback": false
+    },
+    {
+      "z": 58,
+      "atoms": 74842,
+      "structures": 23444,
+      "force_component_rms": 3.037871914001481,
+      "missing_fallback": false
+    },
+    {
+      "z": 59,
+      "atoms": 231413,
+      "structures": 35269,
+      "force_component_rms": 1.6287118130464202,
+      "missing_fallback": false
+    },
+    {
+      "z": 60,
+      "atoms": 228024,
+      "structures": 35194,
+      "force_component_rms": 1.7518861013299896,
+      "missing_fallback": false
+    },
+    {
+      "z": 61,
+      "atoms": 254114,
+      "structures": 40074,
+      "force_component_rms": 1.4727897629836137,
+      "missing_fallback": false
+    },
+    {
+      "z": 62,
+      "atoms": 198532,
+      "structures": 32691,
+      "force_component_rms": 1.486281233633878,
+      "missing_fallback": false
+    },
+    {
+      "z": 63,
+      "atoms": 10612,
+      "structures": 4092,
+      "force_component_rms": 2.473907920094772,
+      "missing_fallback": false
+    },
+    {
+      "z": 64,
+      "atoms": 10752,
+      "structures": 4504,
+      "force_component_rms": 1.8821455190018184,
+      "missing_fallback": false
+    },
+    {
+      "z": 65,
+      "atoms": 153652,
+      "structures": 28522,
+      "force_component_rms": 1.358873508598284,
+      "missing_fallback": false
+    },
+    {
+      "z": 66,
+      "atoms": 233679,
+      "structures": 39167,
+      "force_component_rms": 1.807996119957286,
+      "missing_fallback": false
+    },
+    {
+      "z": 67,
+      "atoms": 218567,
+      "structures": 37630,
+      "force_component_rms": 1.8539768856769023,
+      "missing_fallback": false
+    },
+    {
+      "z": 68,
+      "atoms": 206606,
+      "structures": 35739,
+      "force_component_rms": 1.8843071906454478,
+      "missing_fallback": false
+    },
+    {
+      "z": 69,
+      "atoms": 175155,
+      "structures": 31567,
+      "force_component_rms": 1.5446929494532828,
+      "missing_fallback": false
+    },
+    {
+      "z": 70,
+      "atoms": 1161,
+      "structures": 243,
+      "force_component_rms": 2.044070374280333,
+      "missing_fallback": false
+    },
+    {
+      "z": 71,
+      "atoms": 29600,
+      "structures": 6038,
+      "force_component_rms": 2.035283512831433,
+      "missing_fallback": false
+    },
+    {
+      "z": 72,
+      "atoms": 150328,
+      "structures": 29336,
+      "force_component_rms": 3.1233133841314173,
+      "missing_fallback": false
+    },
+    {
+      "z": 73,
+      "atoms": 114299,
+      "structures": 25893,
+      "force_component_rms": 5.056140950458854,
+      "missing_fallback": false
+    },
+    {
+      "z": 74,
+      "atoms": 129662,
+      "structures": 28982,
+      "force_component_rms": 4.066583967052305,
+      "missing_fallback": false
+    },
+    {
+      "z": 75,
+      "atoms": 120151,
+      "structures": 27864,
+      "force_component_rms": 4.643012486779216,
+      "missing_fallback": false
+    },
+    {
+      "z": 76,
+      "atoms": 142380,
+      "structures": 33723,
+      "force_component_rms": 4.57075927667996,
+      "missing_fallback": false
+    },
+    {
+      "z": 77,
+      "atoms": 223163,
+      "structures": 45159,
+      "force_component_rms": 3.3773310328174535,
+      "missing_fallback": false
+    },
+    {
+      "z": 78,
+      "atoms": 318066,
+      "structures": 52987,
+      "force_component_rms": 2.788366457533875,
+      "missing_fallback": false
+    },
+    {
+      "z": 79,
+      "atoms": 361268,
+      "structures": 57745,
+      "force_component_rms": 2.285432034924213,
+      "missing_fallback": false
+    },
+    {
+      "z": 80,
+      "atoms": 371827,
+      "structures": 61197,
+      "force_component_rms": 2.2299337196739937,
+      "missing_fallback": false
+    },
+    {
+      "z": 81,
+      "atoms": 307400,
+      "structures": 56471,
+      "force_component_rms": 1.3514851941899269,
+      "missing_fallback": false
+    },
+    {
+      "z": 82,
+      "atoms": 272383,
+      "structures": 49520,
+      "force_component_rms": 1.763126970376847,
+      "missing_fallback": false
+    },
+    {
+      "z": 83,
+      "atoms": 209911,
+      "structures": 35590,
+      "force_component_rms": 1.791306505601166,
+      "missing_fallback": false
+    },
+    {
+      "z": 84,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 85,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 86,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 87,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 88,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 89,
+      "atoms": 228961,
+      "structures": 39500,
+      "force_component_rms": 2.288547890355246,
+      "missing_fallback": false
+    },
+    {
+      "z": 90,
+      "atoms": 91703,
+      "structures": 20446,
+      "force_component_rms": 2.1153540031636586,
+      "missing_fallback": false
+    },
+    {
+      "z": 91,
+      "atoms": 62483,
+      "structures": 16659,
+      "force_component_rms": 4.084810182746141,
+      "missing_fallback": false
+    },
+    {
+      "z": 92,
+      "atoms": 24875,
+      "structures": 8950,
+      "force_component_rms": 4.139611769359221,
+      "missing_fallback": false
+    },
+    {
+      "z": 93,
+      "atoms": 24327,
+      "structures": 8677,
+      "force_component_rms": 4.906447118338433,
+      "missing_fallback": false
+    },
+    {
+      "z": 94,
+      "atoms": 49736,
+      "structures": 16298,
+      "force_component_rms": 3.5787676933295325,
+      "missing_fallback": false
+    },
+    {
+      "z": 95,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 96,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 97,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 98,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 99,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 100,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 101,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    },
+    {
+      "z": 102,
+      "atoms": 0,
+      "structures": 0,
+      "force_component_rms": 1.0,
+      "missing_fallback": true
+    }
+  ],
+  "pet_vs_allscaip_reference_max_abs": 10.881812415479303,
+  "allscaip_reproduction": {
+    "reference_max_abs": 0.0,
+    "force_rms_abs": 4.440892098500626e-15,
+    "stress_rms_abs": 0.0
+  },
+  "provenance": {
+    "method": "Complete train-only sufficient statistics; native PET total-energy ridge and AllScAIP per-atom least-squares; native PET RMS definitions",
+    "script_sha256": "d495f1b7240fda6d5c3168db3c2bcd92c68263dcf8c7ddaf4416dd2656048ef7",
+    "allscaip_statistics_sha256": "5fdef7c2230b3e70738c1e7a64aae6f9f15e845fbaf4f78d626f1b68b50d5198",
+    "train_files": {
+      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/aimd-from-PBE-1000-npt/train.aselmdb": {
+        "size": 397492224,
+        "mtime_ns": 1765239058000000000,
+        "sha256": "ec55a38013eb2e7a60c3bed4a375e25e797730aa96ed5e7f00eef67c54f6e80b"
+      },
+      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/aimd-from-PBE-1000-nvt/train.aselmdb": {
+        "size": 377532416,
+        "mtime_ns": 1765240241000000000,
+        "sha256": "acac5dae2b147f1193a0cfe0e32510272ade131c48ce7b9e45103babbaaa7bae"
+      },
+      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/aimd-from-PBE-3000-npt/train.aselmdb": {
+        "size": 348000256,
+        "mtime_ns": 1765237046000000000,
+        "sha256": "f9c9c2b8cf156192dd1a40e6cf2ccdf67c1b88ce410a29bfebee84640da68e68"
+      },
+      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/aimd-from-PBE-3000-nvt/train.aselmdb": {
+        "size": 449531904,
+        "mtime_ns": 1765236826000000000,
+        "sha256": "c5b315b3170eee4e22e4748ab64ba6989cb220a731710f102baa7c2f9e6f77be"
+      },
+      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-1000-subsampled/train.aselmdb": {
+        "size": 133099520,
+        "mtime_ns": 1765236512000000000,
+        "sha256": "025aadc433b27394253ea14c3a7e432e7d05a2fb0a67793f4b34cfa8097d350b"
+      },
+      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-1000/train.aselmdb": {
+        "size": 381587456,
+        "mtime_ns": 1765237557000000000,
+        "sha256": "cabe8f4f432377edfbecace94c6ec1ca5dda4291af2201187a5c384d98cf486c"
+      },
+      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-300-subsampled/train.aselmdb": {
+        "size": 119259136,
+        "mtime_ns": 1765237753000000000,
+        "sha256": "945b7540af5a5a316443b84b29b09a0adc19ff45be0521d9c09792f1455b95df"
+      },
+      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-300/train.aselmdb": {
+        "size": 212717568,
+        "mtime_ns": 1765236413000000000,
+        "sha256": "452eeec438b74c324d3d992631058ef2d7f1004ee8ab1ad19969387f5eb034b8"
+      },
+      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-500-subsampled/train.aselmdb": {
+        "size": 136032256,
+        "mtime_ns": 1765237665000000000,
+        "sha256": "8220c972dd8b01ef56d53ce987f194af93b787dc2a6de553346339a6fc8c184f"
+      },
+      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-500/train.aselmdb": {
+        "size": 233836544,
+        "mtime_ns": 1765240477000000000,
+        "sha256": "d9a70609682053173cd071df764c336fab7b1239921bd03ad1e07649cd2decf5"
+      },
+      "/home/tione/notebook/share/dataset/periodicSystem/omat24/sub/train/rattled-relax/train.aselmdb": {
+        "size": 201736192,
+        "mtime_ns": 1765236210000000000,
+        "sha256": "d7be82771964f04109b97619ff6d7010c79ce7b2c55b69c298b73eba4ed7e138"
+      }
+    },
+    "cache_files": [
+      "/tmp/p0011-fit/aimd-from-PBE-1000-npt.npz",
+      "/tmp/p0011-fit/aimd-from-PBE-1000-nvt.npz",
+      "/tmp/p0011-fit/aimd-from-PBE-3000-npt.npz",
+      "/tmp/p0011-fit/aimd-from-PBE-3000-nvt.npz",
+      "/tmp/p0011-fit/rattled-1000-subsampled.npz",
+      "/tmp/p0011-fit/rattled-1000.npz",
+      "/tmp/p0011-fit/rattled-300-subsampled.npz",
+      "/tmp/p0011-fit/rattled-300.npz",
+      "/tmp/p0011-fit/rattled-500-subsampled.npz",
+      "/tmp/p0011-fit/rattled-500.npz",
+      "/tmp/p0011-fit/rattled-relax.npz"
+    ]
+  }
+}

@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools==84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "e113-original-baseline"
+version = "0.1.0"
+description = "Standalone FieldSense E113 original training baseline"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "ase>=3.26,<4",
+    "ase-db-backends==0.10.0",
+    "cached-path>=1.6.7,<2",
+    "dm-tree==0.1.8",
+    "lmdb>=1.6,<4",
+    "numpy>=1.26,<3",
+    "scipy>=1.15,<2",
+    "vesin>=0.6,<0.7",
+]
+
+[project.optional-dependencies]
+cpu = ["torch==2.8.0"]
+cu128 = ["torch==2.8.0"]
+
+[tool.setuptools.packages.find]
+where = ["source/src", "source/orb-models"]
+include = ["orb_models*", "orbv3_repro*"]
+
+[tool.uv]
+environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]
+conflicts = [[{ extra = "cpu" }, { extra = "cu128" }]]
+
+[tool.uv.sources]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu" },
+    { index = "pytorch-cu128", extra = "cu128" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true
+
+[[tool.uv.index]]
+name = "pypi"
+url = "https://pypi.org/simple"
+default = true

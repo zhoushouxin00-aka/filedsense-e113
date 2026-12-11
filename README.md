@@ -1,23 +1,39 @@
-# FieldSense E113 历史原始基线（约 131M）
+# FieldSense E113 原始基线
 
-本仓库复现八卡消融表中的「历史原始基线」。模型实际为 **129,664,253 参数**，单机 **8 张 NVIDIA RTX PRO 5000 72 GB**，训练使用严格 FP32。后加的负载均衡、NCCL 通信优化、CPU 绑核、梯度与指标合批、双流并行和自定义融合算子均关闭。保留 E113 原生训练配方，包括 ORB 建图、默认 NCCL DDP 和常规采样。
+E113 是一个约 1.30 亿参数的原子间势模型。这里收录原始 NC 和 C 两种实现。NC 直接预测力和应力，C 由能量求导得到力和应力。两者使用相同的 16 层 PET 主干。
 
-| 阶段 | 每卡微批 × 累积 | 全局体系数 / step | 端到端 ms/step | GPU 计算占比 |
-| --- | ---: | ---: | ---: | ---: |
-| NC | 128 × 1 | 1,024 | **998.26** | **76.97%** |
-| C | 32 × 2 | 512 | **1,633.93** | **68.21%** |
+## 克隆后运行
 
-历史数据来自 2026-12-01 同一台八卡实例的 Nsight Systems 采集，统一取 optimizer step **8–14**。每步墙钟取八卡最早开始到最晚结束的时间跨度。GPU 计算占比以 rank 0 非 NCCL kernel 区间并集为分子，以八卡整步墙钟为分母，再按窗口合计。 [逐步结果与原始采集索引](evidence/historical-baseline.json)
-
-两阶段均使用 16 个消息传递 block，节点宽度 1024，边宽度 256。NC 从头训练并直接预测力和应力。C 用同规模原始 NC 第 15 步的 EMA 权重初始化，通过能量求导得到力和应力。C 以每卡 32 个体系的成功采集作为原始记录。 [NC 实测配置](configs/nc.toml) · [C 实测配置](configs/c.toml)
-
-## 复跑
-
-从仓库根目录在独占八卡节点上运行。默认使用团队归档里对应的冻结源码、数据和 C 的父权重。
+在 Linux x86_64 上安装 uv。下面的命令会为仓库创建独立的 Python 3.12 环境。[uv 安装说明](https://docs.astral.sh/uv/getting-started/installation/)
 
 ```bash
-./run-baseline.sh nc original-nc
-./run-baseline.sh c original-c
+git clone https://github.com/zhoushouxin00-aka/filedsense-e113.git
+cd filedsense-e113
+uv sync --locked --extra cpu
+uv run --locked --extra cpu python scripts/smoke.py
 ```
 
-[复跑说明与来源](docs/reproduce.md)
+首次安装需要从公开软件包索引获取 Python 和依赖。安装后，CPU 示例可离线运行。它随机初始化原版 NC、C，使用仓库里的原始参考统计和现场生成的硅结构，检查参数量与训练损失反传。运行示例只需要 CPU。
+已有 Python 3.12 和 PyTorch 环境时，也可以运行 `python -m pip install -e .` 安装本仓库及其依赖，再运行 `python scripts/smoke.py`。
+
+## 训练
+
+下面两条命令用自动生成的 ASE 数据和缩小的模型，各跑一次 NC 和 C 的训练更新。
+
+```bash
+uv run --locked --extra cpu python scripts/train.py nc --demo --output-dir runs/demo-nc
+uv run --locked --extra cpu python scripts/train.py c --demo \
+  --c-parent runs/demo-nc/checkpoints/step-00000001.pt --output-dir runs/demo-c
+```
+
+用 `--train-db` 指定带能量、力和应力标签的本地 ASE 数据库，即可用原始模型尺寸训练。C 通过 `--c-parent` 加载同一模型尺寸的 NC EMA checkpoint。训练参数见 `python scripts/train.py --help`。[训练入口](scripts/train.py)
+
+## 模型与配置
+
+- [模型构建入口](source/src/orbv3_repro/models.py)组装 NC 和 C。[PET 主干](source/orb-models/orb_models/forcefield/local_recipe_processor.py)实现 E113 的局部消息传递。
+- [NC 配置](configs/nc.toml)和 [C 配置](configs/c.toml)保留原始模型配方。`configs/pet-statistics.json` 提供模型使用的固定元素参考能和归一化统计。
+- 两个源码包直接取自历史冻结归档（`4c0f21fb2f4aed940721257c95293e0e7ba65691`，归档 SHA-256 为 `5a63d44d471861d14595a61f14ded3321691e2b62dc56a72b214bf327affa249`）。[第三方许可](licenses/README.md)
+
+## 历史性能
+
+原始八卡严格 FP32 采集记录为 NC **998.26 ms/step**、C **1,633.93 ms/step**。重测这些数字需要 OMat24 数据、八张 NVIDIA GPU、Nsight Systems 以及历史 C 初始化权重等输入。[历史复跑说明](docs/reproduce.md) · [原始采集记录](evidence/historical-baseline.json)

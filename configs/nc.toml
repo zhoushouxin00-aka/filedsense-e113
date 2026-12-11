@@ -28,7 +28,7 @@ radius = 6.0
 max_num_neighbors = 120
 activation = "silu"
 reference_init = "pet-fixed"
-reference_path = "/home/tione/notebook/home/zhoushouxin/mlip/fieldsense/20261124/handoff/inputs/pet-statistics.json"
+reference_path = "configs/pet-statistics.json"
 reference_sha256 = "fa8462f357b3ce6f0810a8e7bf60213aa248e576bb8a560449c463abeebafc71"
 reference_trainable = false
 normalizer_init = "identity"
@@ -52,7 +52,7 @@ train_path = "data/train.db"
 validation_path = ""
 dataset_name = "omat24"
 dataset_scope = "omat24-1m"
-manifest_path = "/home/tione/notebook/home/zhoushouxin/mlip/fieldsense/20261124/handoff/inputs/data.json"
+manifest_path = ""
 validation_fraction = 0.05
 split_seed = 42
 num_workers = 4
@@ -125,7 +125,7 @@ resume = "never"
 init_timeout_seconds = 300
 
 [runtime]
-output_dir = "/home/tione/notebook/home/zhoushouxin/fieldsense-scaling-20261201/attempts/130m-nc-m128.Txxo6e/capture/nc"
+output_dir = "runs/nc"
 seed = 42
 epochs = 100
 max_steps = 0
