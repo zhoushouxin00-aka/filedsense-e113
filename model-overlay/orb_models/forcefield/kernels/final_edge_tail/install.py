@@ -84,8 +84,12 @@ def _loss_processor(loss_module, *, regressor_types, backbone_type, processor_ty
             or model._forward_hooks or model.model._forward_hooks or nn.modules.module._global_forward_hooks
             or nn.modules.module._global_forward_pre_hooks or torch.compiler.is_compiling()):
         return None
+    from orb_models.forcefield.conservative_regressor import ConservativeForcefieldRegressor
+    is_conservative = type(model) is ConservativeForcefieldRegressor
+    required_heads = {"energy"} if is_conservative else {"energy", "forces", "stress"}
     if (set(model.heads) - {"energy", "forces", "stress", "confidence"}
-            or not {"energy", "forces", "stress"} <= set(model.heads)
+            or not required_heads <= set(model.heads)
+            or (is_conservative and getattr(model, "distill_direct_heads", False))
             or any(type(head) not in head_types or getattr(head, "uses_graph_features", False)
                    for head in model.heads.values())):
         return None

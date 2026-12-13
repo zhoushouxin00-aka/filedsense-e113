@@ -34,6 +34,15 @@ class _PendingNormalizer:
 
 
 @dataclass
+class _DeferredWave:
+    loss_detached: torch.Tensor
+    raw_log: Any = None
+    log_step: int = 0
+    detached_scalars: list[tuple[str, torch.Tensor]] = field(default_factory=list)
+    deferred_accumulator: tuple[Any, tuple[Any, ...], dict[str, Any]] | None = None
+
+
+@dataclass
 class _StepWindow:
     trainer: Any
     step: int
@@ -42,11 +51,7 @@ class _StepWindow:
     pending_norm: _PendingNormalizer | None = None
     normalizer_site_hit: bool = False
     normalizer_mutated: bool = False
-    loss_detached: torch.Tensor | None = None
-    raw_log: Any = None
-    log_step: int = 0
-    detached_scalars: list[tuple[str, torch.Tensor]] = field(default_factory=list)
-    deferred_accumulator: tuple[Any, tuple[Any, ...], dict[str, Any]] | None = None
+    waves: list[_DeferredWave] = field(default_factory=list)
     verified: bool = False
 
 
@@ -196,11 +201,11 @@ def _eligible(trainer, step_kwargs) -> bool:
         and trainer.distributed.enabled
         and dist.is_initialized()
         and trainer.distributed.device.type == "cuda"
-        and model.get("architecture") == "direct"
+        and model.get("architecture") in ("direct", "conservative")
         and model.get("loss_recipe") == "pet_efs_v1"
         and not model.get("normalizer_online", True)
         and getattr(runtime, "pet_loss_normalization", "rank-local-v1") == "global-valid-v1"
-        and runtime.gradient_accumulation_steps == 1
+        and runtime.gradient_accumulation_steps >= 1
         and runtime.pet_physical_merge_factor == 1
         and runtime.amp_dtype == "none"
         and runtime.verify_distributed_invariants
@@ -242,6 +247,7 @@ def install(trainer_module, *, frozen_buffer_guard=None):
     prior_accumulator_update = accumulator_cls.update
     raw_accumulator_update = inspect.unwrap(prior_accumulator_update)
     prior_normalizer = trainer_module.normalizer_max_rank_delta
+    has_c_overlap = getattr(prior_normalizer, "__wrapped__", None) is not None
     prior_verify_gradients = trainer._verify_gradients
     prior_counts_for_window = valid_labels.counts_for_window
 
@@ -346,14 +352,15 @@ def install(trainer_module, *, frozen_buffer_guard=None):
             if not torch.isfinite(loss):
                 raise FloatingPointError(f"non-finite training loss at step {self.state.global_step}")
             return
-        window.loss_detached = loss.detach()
-        window.frozen_buffers = snapshot_frozen_buffers(self.model)
-        window.pending_norm = enqueue_normalizer(self.model)
+        window.waves.append(_DeferredWave(loss_detached=loss.detach()))
+        if not has_c_overlap and not window.frozen_buffers and window.pending_norm is None:
+            window.frozen_buffers = snapshot_frozen_buffers(self.model)
+            window.pending_norm = enqueue_normalizer(self.model)
 
     @wraps(prior_verify_metrics)
     def verify_training_metrics(values, step):
         window = active.get()
-        if window is None or window.loss_detached is None or any("_bucket_" in name for name in values):
+        if window is None or not window.waves or window.waves[-1].raw_log is not None or any("_bucket_" in name for name in values):
             return prior_verify_metrics(values, step)
         device = window.trainer.distributed.device
         detached: list[tuple[str, torch.Tensor]] = []
@@ -368,17 +375,20 @@ def install(trainer_module, *, frozen_buffer_guard=None):
                 ):
                     return prior_verify_metrics(values, step)
                 detached.append((name, value.detach()))
-        window.raw_log = values
-        window.log_step = step
-        window.detached_scalars = detached
+        if has_c_overlap and len(window.waves) == 1:
+            prior_verify_metrics({}, step)
+        wave = window.waves[-1]
+        wave.raw_log = values
+        wave.log_step = step
+        wave.detached_scalars = detached
         counters["deferred_log_hits"] += 1
         return []
 
     @wraps(prior_accumulator_update)
     def accumulator_update(acc_self, values, *args, **kwargs):
         window = active.get()
-        if window is not None and window.raw_log is not None and values is window.raw_log:
-            window.deferred_accumulator = (acc_self, args, kwargs)
+        if window is not None and window.waves and window.waves[-1].raw_log is not None and values is window.waves[-1].raw_log:
+            window.waves[-1].deferred_accumulator = (acc_self, args, kwargs)
             return None
         return prior_accumulator_update(acc_self, values, *args, **kwargs)
 
@@ -387,12 +397,17 @@ def install(trainer_module, *, frozen_buffer_guard=None):
         window = active.get()
         if window is None or window.trainer.model is not model:
             return prior_normalizer(model)
+        if has_c_overlap:
+            window.normalizer_site_hit = True
+            counters["async_norm_hits"] += 1
+            return prior_normalizer(model)
         if window.frozen_buffers:
             current_buffers = snapshot_frozen_buffers(model)
-            window.normalizer_mutated = len(current_buffers) != len(window.frozen_buffers) or any(
+            mutated = len(current_buffers) != len(window.frozen_buffers) or any(
                 before_buf is not after_buf or before_ver != after_ver
                 for (before_buf, before_ver), (after_buf, after_ver) in zip(window.frozen_buffers, current_buffers)
             )
+            window.normalizer_mutated = window.normalizer_mutated or mutated
         window.normalizer_site_hit = True
         counters["async_norm_hits"] += 1
         return 0.0
@@ -400,16 +415,18 @@ def install(trainer_module, *, frozen_buffer_guard=None):
     @wraps(prior_verify_gradients)
     def verify_gradients(self):
         window = active.get()
-        if window is None or window.trainer is not self or window.loss_detached is None:
+        if window is None or window.trainer is not self or not window.waves:
             return prior_verify_gradients(self)
         if not window.normalizer_site_hit:
-            raise RuntimeError("Expected NC normalizer check site before gradient verification")
+            raise RuntimeError("Expected normalizer check site before gradient verification")
 
         device = self.distributed.device
-        loss_sentinel = object()
-        norm_sentinel = object()
+        norm_sentinel = ("norm", 0)
         groups: dict[torch.dtype, list[tuple[Any, torch.Tensor]]] = defaultdict(list)
-        groups[torch.bool].append((loss_sentinel, torch.isfinite(window.loss_detached)))
+        for w_idx, wave in enumerate(window.waves):
+            groups[torch.bool].append((("loss", w_idx), torch.isfinite(wave.loss_detached)))
+            for name, scalar_tensor in wave.detached_scalars:
+                groups[scalar_tensor.dtype].append((("metric", w_idx, name), scalar_tensor))
 
         if window.pending_norm is not None:
             window.pending_norm.min_work.wait()
@@ -417,9 +434,6 @@ def install(trainer_module, *, frozen_buffer_guard=None):
             norm_delta_gpu = (window.pending_norm.high - window.pending_norm.low).abs().max()
             groups[norm_delta_gpu.dtype].append((norm_sentinel, norm_delta_gpu))
             window.pending_norm = None
-
-        for name, scalar_tensor in window.detached_scalars:
-            groups[scalar_tensor.dtype].append((name, scalar_tensor))
 
         transfers: list[tuple[list[tuple[Any, torch.Tensor]], torch.Tensor]] = []
         for dtype, items in groups.items():
@@ -451,20 +465,23 @@ def install(trainer_module, *, frozen_buffer_guard=None):
             for items, host_buf in transfers
             for (key, _), value in zip(items, host_buf.tolist(), strict=True)
         }
-        loss_is_finite = bool(copied.pop(loss_sentinel))
         norm_delta = float(copied.pop(norm_sentinel, 0.0))
 
-        if not loss_is_finite:
-            raise FloatingPointError(f"non-finite training loss at step {window.step}")
-
-        if window.raw_log is not None:
-            converted_log = {**window.raw_log, **copied} if copied else dict(window.raw_log)
-            empty_buckets = raw_verify_metrics(converted_log, window.log_step)
-            if empty_buckets:
-                raise RuntimeError(f"Unexpected empty-bucket metric in deferred NC readback: {empty_buckets}")
-            if window.deferred_accumulator is not None:
-                acc_self, acc_args, acc_kwargs = window.deferred_accumulator
-                raw_accumulator_update(acc_self, converted_log, *acc_args, **acc_kwargs)
+        for w_idx, wave in enumerate(window.waves):
+            if not bool(copied.pop(("loss", w_idx))):
+                raise FloatingPointError(f"non-finite training loss at step {window.step}")
+            if wave.raw_log is not None:
+                wave_copied = {
+                    name: copied[("metric", w_idx, name)]
+                    for name, _ in wave.detached_scalars
+                }
+                converted_log = {**wave.raw_log, **wave_copied} if wave_copied else dict(wave.raw_log)
+                empty_buckets = raw_verify_metrics(converted_log, wave.log_step)
+                if empty_buckets:
+                    raise RuntimeError(f"Unexpected empty-bucket metric in deferred readback: {empty_buckets}")
+                if wave.deferred_accumulator is not None:
+                    acc_self, acc_args, acc_kwargs = wave.deferred_accumulator
+                    raw_accumulator_update(acc_self, converted_log, *acc_args, **acc_kwargs)
 
         if window.normalizer_mutated:
             raise RuntimeError("A frozen normalizer buffer changed during backward")

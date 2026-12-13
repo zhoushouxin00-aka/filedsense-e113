@@ -17,69 +17,87 @@ def _layout(lengths, row_ids):
     token = tl.arange(0, 32)
     feature = tl.arange(0, 32)
     real = token < count
-    virtual = (token == count) & (count < 32)
     dense_row = batch * 32 + token[:, None]
     pad = head * 32 + feature
     qkv_index = dense_row * 768 + pad[None, :]
     out_index = dense_row * 256 + pad[None, :]
-    return batch, head, count, token, real, virtual, pad, qkv_index, out_index
+    return batch, head, count, token, real, pad, qkv_index, out_index
 
 
 @triton.jit
-def _inputs(qkv, padding, qkv_index, real, virtual, pad):
+def _inputs(qkv, padding, qkv_index, real, pad):
     q = tl.load(qkv + qkv_index, real[:, None], other=0.0)
     k = tl.load(qkv + qkv_index + 256, real[:, None], other=0.0)
     v = tl.load(qkv + qkv_index + 512, real[:, None], other=0.0)
-    k = tl.where(virtual[:, None], tl.load(padding + pad)[None, :], k)
-    v = tl.where(virtual[:, None], tl.load(padding + 256 + pad)[None, :], v)
+    k = tl.where(real[:, None], k, tl.load(padding + pad)[None, :])
+    v = tl.where(real[:, None], v, tl.load(padding + 256 + pad)[None, :])
     return q, k, v
 
 
 @triton.jit
-def _probability(q, k, bias, batch, count, token, real, virtual):
-    active = real | virtual
-    weights = tl.load(bias + batch * 32 + token, active, other=0.0)
-    repeat = libdevice.log(tl.maximum(32 - count, 1).to(tl.float32))
+def _probability(q, k, bias, batch, token, real):
+    weights = tl.load(bias + batch * 32 + token)
     raw = tl.dot(q, tl.trans(k), input_precision="ieee")
-    logits = raw * 0.17677669529663687 + (weights[None, :] + tl.where(virtual[None, :], repeat, 0.0))
-    scores = tl.where(real[:, None] & active[None, :], logits, -float("inf"))
-    maximum = tl.where(real[:, None], tl.max(scores, axis=1, keep_dims=True), 0.0)
-    exponent = libdevice.exp(scores - maximum)
-    total = tl.where(real[:, None], tl.sum(exponent, axis=1, keep_dims=True), 1.0)
-    return tl.div_rn(exponent, total)
+    logits = tl.div_rn(raw, 5.656854248046875) + weights[None, :]
+    maximum = tl.max(logits, axis=1, keep_dims=True)
+    exponent = libdevice.exp(logits - maximum)
+    total = tl.sum(exponent, axis=1, keep_dims=True)
+    return tl.where(real[:, None], tl.div_rn(exponent, total), 0.0)
 
 
 @triton.jit
 def _dense_forward(qkv, padding, bias, lengths, row_ids, output):
-    batch, head, count, token, real, virtual, pad, qkv_index, out_index = _layout(lengths, row_ids)
-    q, k, v = _inputs(qkv, padding, qkv_index, real, virtual, pad)
-    probability = _probability(q, k, bias, batch, count, token, real, virtual)
+    batch, head, count, token, real, pad, qkv_index, out_index = _layout(lengths, row_ids)
+    q, k, v = _inputs(qkv, padding, qkv_index, real, pad)
+    probability = _probability(q, k, bias, batch, token, real)
     projected = tl.dot(probability, v, input_precision="ieee")
-    tl.store(output + out_index, tl.where(real[:, None], projected, 0.0))
+    tl.store(output + out_index, projected)
+
+
+@triton.jit
+def _dense_first(qkv, padding, bias, upstream, lengths, row_ids, grad_qkv, grad_bias, grad_padding):
+    batch, head, count, token, real, pad, qkv_index, out_index = _layout(lengths, row_ids)
+    q, k, v = _inputs(qkv, padding, qkv_index, real, pad)
+    u = tl.load(upstream + out_index, real[:, None], other=0.0)
+    p = _probability(q, k, bias, batch, token, real)
+    dp = tl.dot(u, tl.trans(v), input_precision="ieee")
+    d_logits = _softmax_vjp(dp, p)
+    d_scores = tl.div_rn(d_logits, 5.656854248046875)
+    dq = tl.dot(d_scores, k, input_precision="ieee")
+    dk = tl.dot(tl.trans(d_scores), q, input_precision="ieee")
+    dv = tl.dot(tl.trans(p), u, input_precision="ieee")
+    tl.store(grad_qkv + qkv_index, tl.where(real[:, None], dq, 0.0))
+    tl.store(grad_qkv + qkv_index + 256, tl.where(real[:, None], dk, 0.0))
+    tl.store(grad_qkv + qkv_index + 512, tl.where(real[:, None], dv, 0.0))
+    grad_key = tl.where(real, tl.sum(d_logits, axis=0), 0.0)
+    tl.store(grad_bias + (batch * 8 + head) * 32 + token, grad_key)
+    pad_offset = batch * 512 + pad
+    tl.store(grad_padding + pad_offset, tl.sum(tl.where((~real)[:, None], dk, 0.0), axis=0))
+    tl.store(grad_padding + pad_offset + 256, tl.sum(tl.where((~real)[:, None], dv, 0.0), axis=0))
 
 
 @triton.jit
 def _dense_second(qkv, padding, bias, upstream, qkv_direction, key_direction, pad_direction,
                   lengths, row_ids, grad_qkv, grad_bias, grad_padding, grad_upstream):
-    batch, head, count, token, real, virtual, pad, qkv_index, out_index = _layout(lengths, row_ids)
-    q, k, v = _inputs(qkv, padding, qkv_index, real, virtual, pad)
-    a_q, a_k, a_v = _inputs(qkv_direction, pad_direction, qkv_index, real, virtual, pad)
+    batch, head, count, token, real, pad, qkv_index, out_index = _layout(lengths, row_ids)
+    q, k, v = _inputs(qkv, padding, qkv_index, real, pad)
+    a_q, a_k, a_v = _inputs(qkv_direction, pad_direction, qkv_index, real, pad)
 
     u = tl.load(upstream + out_index, real[:, None], other=0.0)
     a_bias = tl.load(key_direction + batch * 32 + token, real, other=0.0)
-    p = _probability(q, k, bias, batch, count, token, real, virtual)
+    p = _probability(q, k, bias, batch, token, real)
     dp = tl.dot(u, tl.trans(v), input_precision="ieee")
-    ds = _softmax_vjp(dp, p) * 0.17677669529663687
+    ds = tl.div_rn(_softmax_vjp(dp, p), 5.656854248046875)
     a_scores_q = tl.dot(a_q, tl.trans(k), input_precision="ieee")
     a_scores_k = tl.dot(q, tl.trans(a_k), input_precision="ieee")
-    a_logits = (a_scores_q + a_scores_k) * 0.17677669529663687 + a_bias[None, :]
+    a_logits = tl.div_rn(a_scores_q + a_scores_k, 5.656854248046875) + a_bias[None, :]
     ddp = _softmax_vjp(a_logits, p)
     direction_correction = tl.sum(p * dp, axis=1, keep_dims=True) * a_logits
     grad_correction = dp * tl.sum(p * a_logits, axis=1, keep_dims=True)
     ap = ((dp * a_logits - direction_correction) - grad_correction)
     ap += tl.dot(u, tl.trans(a_v), input_precision="ieee")
     d_logits = _softmax_vjp(ap, p)
-    dds = d_logits * 0.17677669529663687
+    dds = tl.div_rn(d_logits, 5.656854248046875)
     grad_key = tl.where(real, tl.sum(d_logits, axis=0), 0.0)
     tl.store(grad_bias + (batch * 8 + head) * 32 + token, grad_key)
 
@@ -92,8 +110,8 @@ def _dense_second(qkv, padding, bias, upstream, qkv_direction, key_direction, pa
     tl.store(grad_qkv + qkv_index + 512, tl.where(real[:, None], dv, 0.0))
     tl.store(grad_upstream + out_index, tl.where(real[:, None], du, 0.0))
     pad_offset = batch * 512 + pad
-    tl.store(grad_padding + pad_offset, tl.sum(tl.where(virtual[:, None], dk, 0.0), axis=0))
-    tl.store(grad_padding + pad_offset + 256, tl.sum(tl.where(virtual[:, None], dv, 0.0), axis=0))
+    tl.store(grad_padding + pad_offset, tl.sum(tl.where((~real)[:, None], dk, 0.0), axis=0))
+    tl.store(grad_padding + pad_offset + 256, tl.sum(tl.where((~real)[:, None], dv, 0.0), axis=0))
 
 
 def forward(qkv, bias, padding, lengths, rows):
@@ -103,10 +121,19 @@ def forward(qkv, bias, padding, lengths, rows):
     return result
 
 
+def first(qkv, bias, padding, upstream, lengths, rows, *, warps=4):
+    dqkv = torch.empty_like(qkv)
+    dbias = bias.new_empty((len(lengths), 8, 32))
+    dpad = padding.new_empty((len(lengths), 2, 8, 32))
+    _dense_first[(len(rows) * 8,)](qkv, padding, bias, upstream, lengths, rows,
+                                 dqkv, dbias, dpad, num_warps=warps, enable_fp_fusion=False)
+    return dqkv, dbias.sum(1), dpad.sum(0)
+
+
 def second(qkv, bias, padding, upstream, qkv_direction, key_direction, pad_direction, lengths, rows, *, warps):
     dqkv = torch.empty_like(qkv)
-    dbias = bias.new_empty((len(rows), 8, 32))
-    dpad = padding.new_empty((len(rows), 2, 8, 32))
+    dbias = bias.new_empty((len(lengths), 8, 32))
+    dpad = padding.new_empty((len(lengths), 2, 8, 32))
     du = torch.empty_like(upstream)
     _dense_second[(len(rows) * 8,)](qkv, padding, bias, upstream, qkv_direction, key_direction, pad_direction,
                                   lengths, rows, dqkv, dbias, dpad, du, num_warps=warps, enable_fp_fusion=False)

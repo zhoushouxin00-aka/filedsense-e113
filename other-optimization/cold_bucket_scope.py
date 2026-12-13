@@ -22,7 +22,14 @@ ALLOWED_PRESETS = {
         "layout-norm-metric-parallel-buckets-bounded-clip-update-stream-host-counts-worker-layout-fused-update-gc-freeze",
         "layout-norm-metric-parallel-buckets-bounded-clip-update-stream-host-counts-fused-update-gc-freeze",
     },
-    "c": {"layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm-gc-freeze-gc-trace"},
+    "c": {
+        "layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm-gc-freeze-gc-trace",
+        "layout-norm-metric-parallel-buckets-update-stream-exact-reverse-norm-gc-freeze",
+        "layout-norm-metric-parallel-buckets-update-stream-bounded-clip-host-counts-worker-layout-fused-update-single-metric-exact-reverse-norm-gc-freeze",
+        "layout-norm-metric-parallel-buckets-update-stream-bounded-clip-host-counts-worker-layout-fused-update-worker-topology-reverse-single-metric-exact-reverse-norm-gc-freeze",
+        "layout-norm-metric-parallel-buckets-update-stream-bounded-clip-host-counts-worker-layout-fused-update-worker-topology-reverse-single-metric-nc-async-checks-exact-reverse-norm-gc-freeze",
+        "layout-norm-metric-parallel-buckets-update-stream-bounded-clip-host-counts-worker-layout-fused-update-worker-topology-reverse-single-metric-nc-async-checks-exact-reverse-norm-batch-normalizer-readback-gc-freeze",
+    },
 }
 PRESETS = {
     "nc": "typed-norm-parallel-buckets",
@@ -50,11 +57,25 @@ OPTIONAL_NC_TRIALS = {
     "E113_NC_TRY_EDGE_GATE_BIAS_EXACT",
     "E113_NC_TRY_REVERSE_SILU_BIAS",
 }
+OPTIONAL_C_TRIALS = {
+    "E113_TRY_C_CUDA_ATTENTION_ALL",
+    "E113_TRY_C_DEEP_CACHED_FUSED_VJP",
+    "E113_TRY_C_EDGE_READOUT",
+    "E113_TRY_C_FAST_BUCKET_PACK",
+    "E113_TRY_C_FINAL_EDGE_CENTER",
+    "E113_TRY_C_FUSED_ATTENTION_SCORE_BIAS",
+    "E113_TRY_C_REVERSE_AFFINE_SMALL_TAIL",
+    "E113_TRY_C_RMS_EXACT_TERMINAL",
+    "E113_TRY_C_RMS_INPUT_VJP",
+    "E113_TRY_C_RUNTIME_WIDTH_PACK",
+    "E113_TRY_C_SOFTMAX_GENERAL_ROWS",
+    "E113_TRY_C_SOFTMAX_TILED_ROWS",
+    "E113_TRY_C_W32_NATIVE_PREFIX",
+}
 TRIALS = {
     "nc": {"E113_NC_TRY_FINAL_CENTER_ALL_WIDTHS", "E113_NC_TRY_PHYSICAL_BIAS_CACHE",
            "E113_NC_TRY_REVERSE_PAIR_EXACT_FAST_VJP", "E113_TRY_EDGE_RESIDUAL_ALL_ROWS"},
-    "c": {"E113_TRY_C_DEEP_CACHED_FUSED_VJP", "E113_TRY_C_FUSED_ATTENTION_SCORE_BIAS",
-          "E113_TRY_C_REVERSE_AFFINE_SMALL_TAIL", "E113_TRY_C_RMS_INPUT_VJP", "E113_TRY_C_W32_NATIVE_PREFIX"},
+    "c": {"E113_TRY_C_REVERSE_AFFINE_SMALL_TAIL"},
 }
 
 
@@ -189,6 +210,8 @@ def configure(trainer_module, active, phase, *, exact_graph):
     selected = {key: value for key, value in os.environ.items() if key.startswith("E113_") and "_TRY_" in key}
     if phase == "nc":
         extra_ok = set(selected) >= TRIALS["nc"] and (set(selected) - TRIALS["nc"]) <= OPTIONAL_NC_TRIALS and all(v == "1" for v in selected.values())
+    elif phase == "c":
+        extra_ok = set(selected) >= TRIALS["c"] and (set(selected) - TRIALS["c"]) <= OPTIONAL_C_TRIALS and all(v == "1" for v in selected.values())
     else:
         extra_ok = selected == dict.fromkeys(TRIALS.get(phase, ()), "1")
     if (phase not in PRESETS or not exact_graph or os.getenv("E113_OTHER_EXPERIMENT") not in ALLOWED_PRESETS[phase]

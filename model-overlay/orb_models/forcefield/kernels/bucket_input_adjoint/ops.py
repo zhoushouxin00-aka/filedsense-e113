@@ -45,6 +45,15 @@ class _BucketInputAdjoint(torch.autograd.Function):
         ctx.origin = capture_site() or ()
         ctx.center_is_view = _native_center_is_view()
         ctx.set_materialize_grads(False)
+        if padded is None:
+            from ..ffn_gate.c_pointwise_lib import ensure_c_pointwise_loaded
+
+            plan.wait()
+            if center.is_cuda and ensure_c_pointwise_loaded():
+                return torch.ops.e113_c_pointwise_exact.bucket_pack_d256(
+                    center, compact, plan.inverse, plan.rows, plan.width, False
+                )
+            padded = _native_pad(compact, plan.positions, plan.rows, plan.width)
         return _native_finish(center, padded)
 
     @staticmethod
@@ -84,10 +93,19 @@ def _route_allowed(center, compact, positions, rows, width, plan):
 
 
 def finish_bucket_inputs(center, compact, padded, positions, *, plan=None, config=(8, 4)):
-    """Consume the already-issued native padding and center projection."""
-    rows, width = padded.shape[:2]
-    tensors = padded, center, compact, positions
+    """Consume the already-issued native padding (or None for direct C++ pack) and center projection."""
+    if padded is None:
+        if type(plan) is ReadoutPlan:
+            rows, width = plan.rows, plan.width
+        else:
+            raise ValueError("Direct bucket input packing requires a valid ReadoutPlan")
+        tensors = center, compact, positions
+    else:
+        rows, width = padded.shape[:2]
+        tensors = padded, center, compact, positions
     if not _route_allowed(center, compact, positions, rows, width, plan):
+        if padded is None:
+            padded = _native_pad(compact, positions, rows, width)
         if enabled():
             if (type(plan) is not ReadoutPlan or plan.positions is not positions or not plan.stable()
                     or (plan.rows, plan.width) != (rows, width)):
@@ -102,8 +120,11 @@ def finish_bucket_inputs(center, compact, padded, positions, *, plan=None, confi
         return _native_finish(center, padded)
     # The compact rows still own their original edges.index_select gradient.
     # The detached view prevents the old local pad graph from retaining a second route.
-    result = _BucketInputAdjoint.apply(center, compact, padded.detach(), plan, config)
-    record("bucket_input_adjoint", "F", "native", "cat_with_verified_adjoint", tensors)
+    result = _BucketInputAdjoint.apply(
+        center, compact, None if padded is None else padded.detach(), plan, config
+    )
+    record("bucket_input_adjoint", "F", "custom_kernel" if padded is None else "native",
+           "direct_pack_d256" if padded is None else "cat_with_verified_adjoint", tensors)
     return result
 
 

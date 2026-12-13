@@ -85,19 +85,27 @@ def _scheduled_forward(function, *, full_bucket=False, lease_outputs=False, pack
         if full_bucket or pack_inputs is not None or canonical_inputs or joint_input_pack or route_outputs:
             raise ValueError("The input adjoint requires the original parent-stream pack")
         definition.args.args.append(ast.arg(arg="input_plans"))
-        # Python evaluates the new_zeros receiver before the compact gather.
-        # Bind the compact input for the alternate adjoint without moving its launch.
-        assignment = ast.unparse(loop.body[1]).replace(
-            "edges.index_select(0, ids)", "(compact := edges.index_select(0, ids))")
-        padding = ast.parse(assignment).body[0]
-        finish, release = ast.parse(
-            "tokens = _e113_c_bucket_input_adjoint(self.contraction(nodes.index_select(0, centers)), "
-            "compact, packed, positions, input_plans[bucket_index])\ndel compact"
-        ).body
-        loop.body[1:3] = [ast.copy_location(padding, loop.body[1]),
-                          ast.copy_location(finish, loop.body[2]),
-                          ast.copy_location(release, loop.body[2])]
-        parent_statements = 4
+        if os.getenv("E113_TRY_C_FAST_BUCKET_PACK") == "1":
+            fast_pack, = ast.parse(
+                "tokens = _e113_c_bucket_input_adjoint(self.contraction(nodes.index_select(0, centers)), "
+                "edges.index_select(0, ids), None, positions, input_plans[bucket_index])"
+            ).body
+            loop.body[1:3] = [ast.copy_location(fast_pack, loop.body[1])]
+            parent_statements = 2
+        else:
+            # Python evaluates the new_zeros receiver before the compact gather.
+            # Bind the compact input for the alternate adjoint without moving its launch.
+            assignment = ast.unparse(loop.body[1]).replace(
+                "edges.index_select(0, ids)", "(compact := edges.index_select(0, ids))")
+            padding = ast.parse(assignment).body[0]
+            finish, release = ast.parse(
+                "tokens = _e113_c_bucket_input_adjoint(self.contraction(nodes.index_select(0, centers)), "
+                "compact, packed, positions, input_plans[bucket_index])\ndel compact"
+            ).body
+            loop.body[1:3] = [ast.copy_location(padding, loop.body[1]),
+                              ast.copy_location(finish, loop.body[2]),
+                              ast.copy_location(release, loop.body[2])]
+            parent_statements = 4
         bindings = dict(bindings, _e113_c_bucket_input_adjoint=input_adjoint)
     if route_outputs:
         route = ast.parse("if isinstance(out, tuple):\n    nout.append(out[0])\n    eout.append(out[1])").body[0]
@@ -512,7 +520,7 @@ def install(trainer_module=None, *, architecture="conservative", full_bucket=Non
         direct_graph = (trial == "nc" and architecture == "direct" and pack_inputs is not None
                         and edge_readout and joint_input_pack and final_center and not c_input_adjoint)
         conservative_graph = (trial == "c" and architecture == "conservative" and pack_inputs is None
-                              and c_input_adjoint and not edge_readout and not joint_input_pack and not final_center)
+                              and c_input_adjoint and not joint_input_pack)
         cold = configure(trainer_module, active, trial,
                          exact_graph=ordinary_partial and (direct_graph or conservative_graph))
     streams = {} if streams is None else streams

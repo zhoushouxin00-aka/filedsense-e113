@@ -32,7 +32,7 @@ class _Bucket:
     ghost: object = None
 
     def wait(self):
-        consumer = torch.cuda.current_stream(self.live.device)
+        consumer = torch.cuda.current_stream(self.lengths.device)
         if consumer != self.stream:
             consumer.wait_event(self.ready)
             for tensor in (self.live, self.lengths, self.offsets, self.rows, self.center_rows, self.edge_rows):
@@ -56,13 +56,17 @@ def _use_ghost(group, positions, narrow, wide, *, self_adjoint_all=False):
     return (small or medium or larger) and torch.backends.cuda.mem_efficient_sdp_enabled()
 
 
-def _prepare(group, positions, *, routed, ghost_projection=False):
+def _prepare(group, positions, *, routed, ghost_projection=False, dense_only=False):
     batch, width = group.weights.shape
     mask = torch.zeros((batch, width), device=positions.device, dtype=torch.bool)
     mask[:, 0] = True
     mask.view(-1).index_fill_(0, positions, True)
-    live = mask.view(-1).nonzero(as_tuple=False).squeeze(-1)
     lengths = mask.sum(1, dtype=torch.int32)
+    if dense_only and not routed and not ghost_projection:
+        rows = torch.arange(batch, device=positions.device, dtype=torch.int32)
+        stream = torch.cuda.current_stream(positions.device)
+        return _Bucket(None, lengths, None, rows, stream, stream.record_event(), None, None, None)
+    live = mask.view(-1).nonzero(as_tuple=False).squeeze(-1)
     offsets = lengths.cumsum(0, dtype=torch.int32) - lengths
     rows = torch.arange(batch, device=positions.device, dtype=torch.int32) if (routed or not ghost_projection) else lengths
     center_rows = offsets.to(torch.int64) if routed else None
@@ -193,8 +197,16 @@ def install(*, compact_output=False, efficient=False, routed=False, dense_nc=Fal
                         and positions.dtype == torch.int64
                         and not torch.is_autocast_enabled("cuda")
                         and not torch.backends.cuda.matmul.allow_tf32):
+                    use_dense_only = (
+                        dense_c_w32
+                        and width == 32
+                        and not routed
+                        and not ghost
+                        and os.getenv("E113_TRY_C_W32_NATIVE_PREFIX") != "1"
+                        and os.getenv("E113_TRY_C_W32_STRICT_BMM") != "1"
+                    )
                     entries[id(bucket_weights)] = bucket_weights, _prepare(
-                        group, positions, routed=routed, ghost_projection=ghost,
+                        group, positions, routed=routed, ghost_projection=ghost, dense_only=use_dense_only,
                     )
                     record("bucket_plan", "prepare", "custom_graph", "ghost" if ghost else "compact", inputs)
                 else:
@@ -208,6 +220,16 @@ def install(*, compact_output=False, efficient=False, routed=False, dense_nc=Fal
         entry = None if entries is None else entries.get(id(weights))
         attention = self.attention
         if entry is None or entry[0] is not weights:
+            if (entries is not None and manual and not efficient
+                    and os.getenv("E113_TRY_C_CUDA_ATTENTION_ALL") == "1"
+                    and self.recipe == "pet" and not self.broadcast_bias and torch.is_grad_enabled()):
+                from .c_manual_attention.c_attention_exact import run_c_dense_attention_block
+
+                fast_out = run_c_dense_attention_block(self, tokens, weights)
+                if fast_out is not None:
+                    record("bucket_attention", "F", "custom_kernel", "c_cuda_attention_all", (tokens, weights))
+                    calls += 1
+                    return fast_out
             record("bucket_attention", "F", "delegated", "missing_bucket_plan", (tokens, weights))
             return original_deltas(self, tokens, weights, manual)
         if (manual is efficient or self.recipe != "pet" or tokens.dtype != torch.float32

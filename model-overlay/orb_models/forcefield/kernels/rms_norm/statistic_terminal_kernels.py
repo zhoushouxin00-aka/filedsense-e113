@@ -1,11 +1,25 @@
 """Fuse terminal RMSNorm pointwise passes while retaining ATen reductions."""
 
+from pathlib import Path
 import torch
 import triton
 import triton.language as tl
 
 
 _BLOCK = 1024
+_LIB_LOADED = False
+
+
+def _ensure_exact_rms_lib() -> bool:
+    global _LIB_LOADED
+    if _LIB_LOADED:
+        return True
+    lib = Path(__file__).resolve().parents[5] / "other-optimization" / "captures" / "c-rms-input-exact-sm120.so"
+    if not lib.is_file():
+        return False
+    torch.ops.load_library(str(lib))
+    _LIB_LOADED = True
+    return True
 
 
 @triton.jit(do_not_specialize=("elements",))
@@ -57,6 +71,20 @@ def _input_gradient(
 
 def terminal_vjp(x, weight, inv_rms, upstream, inv_rms_grad, *, needs_x, needs_weight):
     width = x.shape[-1]
+    has_up = upstream is not None
+    if (
+        width in (256, 1024)
+        and _ensure_exact_rms_lib()
+        and x.is_cuda and x.dtype == torch.float32 and x.is_contiguous() and x.data_ptr() % 16 == 0
+        and weight.is_cuda and weight.dtype == torch.float32 and weight.is_contiguous() and weight.data_ptr() % 16 == 0
+        and (not has_up or (upstream.is_cuda and upstream.dtype == torch.float32 and upstream.is_contiguous() and upstream.data_ptr() % 16 == 0))
+        and inv_rms.is_contiguous() and inv_rms_grad.is_contiguous()
+    ):
+        ig, wg = torch.ops.e113_c_rms_input_exact.terminal_vjp(
+            x, weight, inv_rms, x if upstream is None else upstream,
+            has_up, inv_rms_grad, bool(needs_x), bool(needs_weight),
+        )
+        return (ig if needs_x else None, wg if (needs_weight and has_up) else None)
     elements = x.numel()
     grid = (triton.cdiv(elements, _BLOCK),)
     row_needed = needs_x and upstream is not None

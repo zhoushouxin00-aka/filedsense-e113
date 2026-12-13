@@ -91,9 +91,14 @@ class _First(torch.autograd.Function):
             record("c_silu_adjoint", "B1", "delegated", "precomputed_silu_vjp",
                    (x, upstream, result), context=("projected",), site=ctx.audit_site or ())
             return result
-        from .triton_impl import first
+        from ..ffn_gate.c_pointwise_lib import ensure_c_pointwise_loaded
 
-        result = first(x, upstream)
+        if x.is_cuda and x.numel() % 4 == 0 and ensure_c_pointwise_loaded():
+            result = torch.ops.e113_c_pointwise_exact.silu_first(x, upstream)
+        else:
+            from .triton_impl import first
+
+            result = first(x, upstream)
         record("c_silu_adjoint", "B1", "custom_kernel", "triton_silu_first", (x, upstream),
                context=("graph_building",), site=ctx.audit_site or ())
         return result
@@ -110,10 +115,19 @@ class _First(torch.autograd.Function):
                 record("c_silu_adjoint", "B2", "custom_graph", "eager_silu_second",
                        (x, upstream, direction), context=(reason,), site=ctx.audit_site or ())
             else:
-                from .triton_impl import second
+                from ..ffn_gate.c_pointwise_lib import ensure_c_pointwise_loaded
 
                 _record("b2", x)
-                grads = second(x, upstream, direction, *ctx.needs_input_grad[:2])
+                need_x, need_up = ctx.needs_input_grad[:2]
+                if x.is_cuda and x.numel() % 4 == 0 and ensure_c_pointwise_loaded():
+                    dx, dg = torch.ops.e113_c_pointwise_exact.silu_second(
+                        x, upstream, direction, bool(need_x), bool(need_up)
+                    )
+                    grads = (dx if need_x else None, dg if need_up else None)
+                else:
+                    from .triton_impl import second
+
+                    grads = second(x, upstream, direction, need_x, need_up)
                 record("c_silu_adjoint", "B2", "custom_kernel", "triton_silu_second",
                        (x, upstream, direction), context=ctx.needs_input_grad[:2], site=ctx.audit_site or ())
         return grads + (None,) * (len(ctx.needs_input_grad) - 2)
@@ -143,7 +157,12 @@ class _SiLU(torch.autograd.Function):
             x, = ctx.saved_tensors
             site = ctx.audit_site or ()
             if not torch.is_grad_enabled():
-                grad = torch.ops.aten.silu_backward.default(upstream, x)
+                from ..ffn_gate.c_pointwise_lib import ensure_c_pointwise_loaded
+
+                if _plain(upstream, x) and x.is_cuda and x.numel() % 4 == 0 and ensure_c_pointwise_loaded():
+                    grad = torch.ops.e113_c_pointwise_exact.silu_first(x, upstream)
+                else:
+                    grad = torch.ops.aten.silu_backward.default(upstream, x)
                 record("c_silu_adjoint", "B1", "native", "aten_silu_backward", (x, upstream),
                        context=("terminal",), site=site)
             elif not _plain(upstream, x):

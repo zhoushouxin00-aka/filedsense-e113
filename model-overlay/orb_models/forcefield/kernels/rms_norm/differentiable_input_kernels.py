@@ -1,10 +1,22 @@
 """Input-only RMSNorm VJP and its exact-order derivative."""
 
+from pathlib import Path
 import torch
 import triton
 import triton.language as tl
 
-from .statistic_terminal_kernels import _BLOCK, _reduction_products
+from .statistic_terminal_kernels import _BLOCK, _reduction_products, _ensure_exact_rms_lib
+
+
+def _can_use_cuda_exact(*tensors, width: int) -> bool:
+    return (
+        width in (256, 1024)
+        and _ensure_exact_rms_lib()
+        and all(
+            t is None or (t.is_cuda and t.dtype == torch.float32 and t.is_contiguous() and t.data_ptr() % 16 == 0)
+            for t in tensors
+        )
+    )
 
 
 @triton.jit(do_not_specialize=("elements",))
@@ -97,8 +109,10 @@ def _second_output_terms(
 
 
 def input_first(x, weight, upstream, inv):
-    elements = x.numel()
     width = x.shape[-1]
+    if _can_use_cuda_exact(x, weight, upstream, width=width) and inv.is_contiguous():
+        return torch.ops.e113_c_rms_input_exact.input_first(x, weight, upstream, inv)
+    elements = x.numel()
     grid = (triton.cdiv(elements, _BLOCK),)
     row_products = torch.empty_like(x)
     _reduction_products[grid](
@@ -117,8 +131,24 @@ def input_first(x, weight, upstream, inv):
 
 def input_second(x, weight, upstream, inv, direction, cross, inv_cubed, *, needed):
     needs_x, needs_weight, needs_upstream, needs_inv = needed
-    elements = x.numel()
     width = x.shape[-1]
+    if (
+        _can_use_cuda_exact(x, weight, upstream, direction, width=width)
+        and inv.is_contiguous()
+        and cross.is_contiguous()
+        and inv_cubed.is_contiguous()
+    ):
+        gx, gw, gu, ginv = torch.ops.e113_c_rms_input_exact.input_second(
+            x, weight, upstream, inv, direction, cross, inv_cubed,
+            bool(needs_x), bool(needs_weight), bool(needs_upstream), bool(needs_inv),
+        )
+        return (
+            gx if needs_x else None,
+            gw if needs_weight else None,
+            gu if needs_upstream else None,
+            ginv if needs_inv else None,
+        )
+    elements = x.numel()
     grid = (triton.cdiv(elements, _BLOCK),)
     cross_terms = torch.empty_like(x)
     direct_inv_terms = torch.empty_like(x) if needs_inv else x

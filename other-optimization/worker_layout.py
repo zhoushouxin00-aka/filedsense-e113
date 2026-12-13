@@ -128,7 +128,7 @@ def install(trainer_module):
         )
         avail_cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 0
         if avail_cpus >= 24 and loader.num_workers > 0:
-            target_prefetch = max(6, loader.prefetch_factor or 2)
+            target_prefetch = max(12, loader.prefetch_factor or 2)
             self.data.train_loader = DataLoader(
                 loader.dataset,
                 batch_sampler=loader.batch_sampler,

@@ -236,12 +236,14 @@ def install(trainer_module):
             architecture == "direct"
             and ("live-output-w64-nc" in modes or os.environ.get("E113_NC_TRY_LIVE_OUTPUT_ALL") == "1")
         )
+        use_edge_readout = "edge-readout" in modes or os.environ.get("E113_TRY_C_EDGE_READOUT") == "1"
+        use_final_center = "final-center-nc" in modes or os.environ.get("E113_TRY_C_FINAL_EDGE_CENTER") == "1"
         parallel_buckets(trainer_module, architecture=architecture, full_bucket=full_bucket,
                          lease_outputs=lease_bucket_outputs, streams=compute_lanes,
-                         pack_inputs=pack_inputs, edge_readout="edge-readout" in modes,
+                         pack_inputs=pack_inputs, edge_readout=use_edge_readout,
                          joint_input_pack="joint-input-pack" in modes,
                          c_input_adjoint="c-input-adjoint" in modes,
-                         final_center="final-center-nc" in modes,
+                         final_center=use_final_center,
                          nc_live_output=use_nc_live_output)
     if "-update-stream" in experiment:
         from parameter_update_stream import install as parameter_update_stream

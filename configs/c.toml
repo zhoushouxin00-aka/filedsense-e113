@@ -75,7 +75,7 @@ require_full_train_batches = true
 
 [optimizer]
 name = "adamw"
-learning_rate = 0.0004
+learning_rate = 0.0001
 max_learning_rate = 0.0
 min_learning_rate = 0.0
 weight_decay = 0.001

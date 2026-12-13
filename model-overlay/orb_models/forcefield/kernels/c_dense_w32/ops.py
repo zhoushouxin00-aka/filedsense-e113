@@ -30,8 +30,7 @@ class _FirstAdjoint(torch.autograd.Function):
         ctx.warps = warps
         ctx.counts = counts
         record("c_w32", "B1", "custom_kernel", "dense_first", (qkv, bias, padding, upstream))
-        return first_vjp(qkv, bias, padding, upstream.contiguous(), (lengths, offsets, ((32, rows),)),
-                         key_bias_only=True, dense=True)
+        return kernels.first(qkv, bias, padding, upstream.contiguous(), lengths, rows)
 
     @staticmethod
     def backward(ctx, qkv_direction, bias_direction, pad_direction):
@@ -45,6 +44,11 @@ class _FirstAdjoint(torch.autograd.Function):
                            for value, item in zip((qkv, bias, padding), (qkv_direction, bias_direction, pad_direction),
                                                   strict=True))
         if torch.is_grad_enabled():
+            if live is None or offsets is None:
+                tok_idx = torch.arange(32, device=lengths.device, dtype=lengths.dtype)[None, :]
+                live_mask = tok_idx < lengths[:, None]
+                live = live_mask.view(-1).nonzero(as_tuple=False).squeeze(-1)
+                offsets = lengths.cumsum(0, dtype=torch.int32) - lengths
             record("c_w32", "B2", "native", "higher_order",
                    (qkv, bias, padding, upstream, qkv_direction, bias_direction, pad_direction))
             leaves = tuple(value if value.requires_grad else value.detach().requires_grad_()
@@ -109,11 +113,15 @@ def _input_miss(qkv, bias, padding, lengths, offsets, rows, live, verified_prefi
                and not value.is_conj() and not value.is_neg() and not value._is_zerotensor()
                for value in (qkv, bias, padding)):
         return "layout"
-    if (live.device != qkv.device or live.dtype != torch.int64 or live.ndim != 1 or not live.is_contiguous()
-            or not count <= live.numel() <= count * 32
-            or not all(value.device == qkv.device and value.dtype == torch.int32 and value.is_contiguous()
-                       and value.shape == (count,) for value in (lengths, offsets, rows))):
+    if not all(value.device == qkv.device and value.dtype == torch.int32 and value.is_contiguous()
+               and value.shape == (count,) for value in (lengths, rows)):
         return "metadata"
+    if live is not None or offsets is not None:
+        if (live is None or offsets is None or live.device != qkv.device or live.dtype != torch.int64
+                or live.ndim != 1 or not live.is_contiguous() or not count <= live.numel() <= count * 32
+                or offsets.device != qkv.device or offsets.dtype != torch.int32 or not offsets.is_contiguous()
+                or offsets.shape != (count,)):
+            return "metadata"
     return None
 
 

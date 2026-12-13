@@ -88,6 +88,11 @@ def install(phase, *, report=False, shape_sites=False):
     if _ROUTE in raw.__globals__:
         raise RuntimeError("Geometry input adjoints are already installed")
     tree, first = _patched_tree(raw)
+    apply_topology = getattr(LocalRecipeProcessor.forward, "_e113_apply_topology_sites", None) or getattr(
+        raw, "_e113_apply_topology_sites", None
+    )
+    if apply_topology is not None and not shape_sites:
+        apply_topology(tree, first, raw)
     if shape_sites:
         _add_operator_sites(tree)
     code = _compile(raw, tree, first)

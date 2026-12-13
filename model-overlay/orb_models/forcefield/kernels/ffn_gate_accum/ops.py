@@ -21,9 +21,14 @@ class _GateWithProjectedOutput(torch.autograd.Function):
             output, = prefilled
             record("c_gate_accum", "F", "custom_kernel", "prefilled_gate", (projected,))
         elif projected.is_cuda:
-            from ..ffn_gate.triton_kernel import forward
+            from ..ffn_gate.c_pointwise_lib import ensure_c_pointwise_loaded
 
-            output = forward(projected)
+            if ensure_c_pointwise_loaded():
+                output = torch.ops.e113_c_pointwise_exact.gate_forward(projected)
+            else:
+                from ..ffn_gate.triton_kernel import forward
+
+                output = forward(projected)
             record("c_gate_accum", "F", "custom_graph", "gate_with_projection_output", (projected,))
         else:
             output = reference(projected)
@@ -48,10 +53,16 @@ class _GateWithProjectedOutput(torch.autograd.Function):
         projected, = ctx.saved_tensors
         if (projected.is_cuda and not torch.is_grad_enabled() and _can_fuse(upstream)
                 and _can_fuse(projected_adjoint) and projected_adjoint.is_contiguous()):
-            from .triton_impl import accumulate_first_vjp
+            from ..ffn_gate.c_pointwise_lib import ensure_c_pointwise_loaded
 
             record("c_gate_accum", "B1", "custom_kernel", "accumulate_first",
                    (projected, upstream, projected_adjoint), site=ctx.audit_site or ())
+            if ensure_c_pointwise_loaded():
+                return torch.ops.e113_c_pointwise_exact.gate_accum_first(
+                    projected, upstream, projected_adjoint
+                )
+            from .triton_impl import accumulate_first_vjp
+
             return accumulate_first_vjp(projected, upstream, projected_adjoint)
         record("c_gate_accum", "B1", "delegated", "separate_first",
                (projected, upstream, projected_adjoint), site=ctx.audit_site or ())

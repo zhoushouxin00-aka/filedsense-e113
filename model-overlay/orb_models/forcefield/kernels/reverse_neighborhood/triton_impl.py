@@ -38,6 +38,9 @@ def _transpose(PackedGrad, ResidualGrad, Cutoff, Reverse, Valid, EdgeGrad, rows,
     in_bounds = row < rows
     active = tl.load(Cutoff + row, in_bounds, other=0.0) > 0.0
     read = in_bounds & active
+    if has_residual:
+        residual_idx = row.to(tl.int64) * residual_row_stride + col.to(tl.int64) * residual_col_stride
+        residual_grad = tl.load(ResidualGrad + residual_idx, read, other=0.0)
     if has_packed:
         valid = tl.load(Valid + row, read, other=False)
         opposite = tl.load(Reverse + row, read & valid, other=0)
@@ -45,16 +48,15 @@ def _transpose(PackedGrad, ResidualGrad, Cutoff, Reverse, Valid, EdgeGrad, rows,
         reflected_idx = opposite * packed_row_stride + (col + width).to(tl.int64) * packed_col_stride
         direct = tl.load(PackedGrad + direct_idx, read, other=0.0)
         reflected = tl.load(PackedGrad + reflected_idx, read & valid, other=0.0)
-        # Match the prior pack's scatter into a zero-initialized destination.
+        # Match the prior pack's scatter into a zero-initialized destination
+        # and native autograd's fan-in order: (residual_grad + direct) + reflected.
         reflected = tl.where(reflected == 0.0, 0.0, reflected)
-        edge_grad = direct + reflected
-    if has_residual:
-        residual_idx = row.to(tl.int64) * residual_row_stride + col.to(tl.int64) * residual_col_stride
-        residual_grad = tl.load(ResidualGrad + residual_idx, read, other=0.0)
-        if has_packed:
-            edge_grad = edge_grad + residual_grad
+        if has_residual:
+            edge_grad = (residual_grad + direct) + reflected
         else:
-            edge_grad = residual_grad
+            edge_grad = direct + reflected
+    else:
+        edge_grad = residual_grad
     tl.store(EdgeGrad + offset, edge_grad, in_bounds)
 
 

@@ -271,7 +271,7 @@ def install(trainer_module, *, mode="reverse"):
         loader = self.data.train_loader
         if (type(loader) is DataLoader and loader.collate_fn in (batch_graphs, worker_layout.collate_graphs)
                 and loader is not getattr(self.data, "validation_loader", None) and loader.num_workers > 0
-                and model.get("architecture") == "direct" and static_layout.matches_model_config(model)
+                and model.get("architecture") in ("direct", "conservative") and static_layout.matches_model_config(model)
                 and not self.config.get("denoising", {}).get("enabled") and not self.runtime.balanced_batching):
             loader.collate_fn = partial(collate_graphs, base=loader.collate_fn, mode=mode)
             print(f"E113_WORKER_TOPOLOGY_LOADER rank={os.environ.get('RANK', '0')} mode={mode}", flush=True)

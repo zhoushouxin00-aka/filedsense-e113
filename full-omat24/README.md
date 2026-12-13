@@ -31,7 +31,9 @@ done
 "$runtime" -B full-omat24/replay.py --layout "$layout" --output /absolute/path/to/new-run --stable-1p5x
 ```
 
-追加 `--stable-1p5x` 即启用经过全量 OMat24 严格 FP32 `1 → 50,000` 步对齐长训与热机 `≥1.50x` 验收的稳定加速配方（包含自伴随 `Core32` varlen ghost CUTLASS 反传、全桶宽 1-query 末层注意力、单趟 2D-split FP32 `RMSNorm` B1 + `col_sum_fp32` + 零原子 `injective_gather_w256`、单趟持久化 `paired_backward`、分组 `geometry_group`、`ffn_rms_residual`、`reverse_silu_bias`、`nc_live_output`、`fused_adamw_ema`、DataLoader worker 并发 LMDB 句柄预热与拓扑预计算，以及无阻塞步内校验 `nc_async_step_checks` + `single_metric_collective`）。若需从指定检查点分叉续训并自动对账 `Before` 参考轨迹，可使用 `full-omat24/fork_nc_from_checkpoint.py --stable-1p5x`。
+追加 `--stable-1p5x` 即同时为 **NC 与 C 两阶段**启用经过全量 OMat24 严格 FP32 长训对齐与端到端测速验收的稳定加速配方：
+- **NC 阶段（稳态 `p50 = 530.95 ms/step`，`1.503×`）**：自伴随 `Core32` varlen ghost CUTLASS 反传、全桶宽 1-query 末层注意力、单趟 2D-split FP32 `RMSNorm` B1 + `col_sum_fp32` + 零原子 `injective_gather_w256`、单趟持久化 `paired_backward`、分组 `geometry_group`、`ffn_rms_residual`、`reverse_silu_bias`、`nc_live_output`、`fused_adamw_ema`、DataLoader worker 并发分片预热与拓扑预计算，以及无阻塞步内校验 `nc_async_step_checks` + `single_metric_collective`。可配合 `full-omat24/fork_nc_from_checkpoint.py --stable-1p5x` 从指定检查点分叉续训。
+- **C 保守力阶段（稳态 `p50 = 697.6 ms/step` `≤ 700 ms/step`，`1.532×`）**：热启动稳定学习率 `1.0e-4`（`configs/c.toml`）、精确扇入累加序 `reverse_neighborhood` + 精确 32 槽位填充 `c_dense_w32`（零主机同步构造）、3 个 SM120 `--fmad=false --ftz=false` CUDA C++ 扩展（`c-rms-input-exact-sm120.so`、`c-pointwise-exact-sm120.so`、V4 寄存器分块 `c-attention-exact-sm120.so`）、第 16 层 1-Query 保守力末层注意力与未读边分支裁剪（`final_c_center_attention` + `final_edge_tail`）、`c-edge-readout` 及双微批异步步内校验。若需直接从已有 NC EMA 检查点独立启动 `Before` 或 `Kernels` 保守力训练，可使用 `full-omat24/launch_c_from_nc_checkpoint.py --mode {before,kernels}`。
 
 全程保存逐 rank 的真实有序样本指纹、原有归约 loss 和每步墙钟。长跑每 5,000 步保存一次 checkpoint。进程中断时可在同一布局下追加 `--resume`，每个阶段的历史配置和完成状态会被核对。短同机对照可用 `--pilot-phase` 和 `--pilot-steps`，`--atoms-control` 仅在该模式可显式启用。
 

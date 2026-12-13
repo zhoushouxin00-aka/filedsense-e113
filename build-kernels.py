@@ -120,6 +120,42 @@ C = (
         "e113_reverse_norm_terminal_affine", CAPTURES / "c-reverse-norm-terminal-affine-r88.so",
         REVERSE_ROWS, EXACT_FLAGS, ("-O3", "-DE113_REVERSE_NORM_FUSE_ROWS", "-DE113_REVERSE_NORM_TERMINAL_AFFINE"),
     ),
+    Extension(
+        "e113_norm_affine_small_tail",
+        CAPTURES / "c-reverse-terminal-affine-tail" / "e113_norm_affine_small_tail.so",
+        (KERNELS / "norm_affine_large" / "affine_small.cu",),
+        (*EXACT_FLAGS, "-DE113_NORM_AFFINE_SMALL_TAIL"),
+    ),
+    Extension(
+        "e113_reverse_norm_terminal_affine_tail",
+        CAPTURES / "c-reverse-terminal-affine-tail" / "e113_reverse_norm_terminal_affine_tail.so",
+        REVERSE_ROWS,
+        EXACT_FLAGS,
+        (
+            "-O3",
+            "-DE113_REVERSE_NORM_FUSE_ROWS",
+            "-DE113_REVERSE_NORM_TERMINAL_AFFINE",
+            "-DE113_REVERSE_NORM_TERMINAL_AFFINE_SMALL_TAIL",
+        ),
+    ),
+    Extension(
+        "e113_c_rms_input_exact",
+        CAPTURES / "c-rms-input-exact-sm120.so",
+        (KERNELS / "rms_norm" / "c_rms_input_exact.cu",),
+        EXACT_FLAGS,
+    ),
+    Extension(
+        "e113_c_pointwise_exact",
+        CAPTURES / "c-pointwise-exact-sm120.so",
+        (KERNELS / "ffn_gate" / "c_pointwise_exact.cu",),
+        EXACT_FLAGS,
+    ),
+    Extension(
+        "e113_c_attention_exact",
+        CAPTURES / "c-attention-exact-sm120.so",
+        (KERNELS / "c_manual_attention" / "c_attention_exact.cu",),
+        EXACT_FLAGS,
+    ),
 )
 
 

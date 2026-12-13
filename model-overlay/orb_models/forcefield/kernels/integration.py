@@ -340,6 +340,11 @@ def install(trainer_module, mode):
         install_terminal_affine(captures / "c-reverse-norm-terminal-affine-r88.so",
                                 affine_library=affine_library, report=True)
     _install_reverse_neighborhood(recipe)
+    if os.getenv("E113_TRY_C_FINAL_EDGE_CENTER") == "1":
+        from .final_edge_tail.install import install as install_final_edge_tail
+
+        install_final_edge_tail(trainer_module, report=True, center=True,
+                                conservative_center=True, shape_sites=False)
 
     strict_deep_graph = os.getenv("E113_TRY_C_DEEP_REFERENCE_GRAPH") == "1"
     packed_deep_operands = os.getenv("E113_TRY_C_DEEP_PACKED_OPERANDS") == "1"
@@ -393,7 +398,7 @@ def install(trainer_module, mode):
     @wraps(original)
     def forward(self, value):
         if type(self) is torch.nn.RMSNorm and self.training:
-            prune = self.normalized_shape == (256,) and value.numel() >= 8000 * 256
+            prune = self.normalized_shape in ((256,), (1024,))
             return rms_norm(value, self.normalized_shape, self.weight, self.eps,
                             tuned=True, prune_affine=prune, outer_columns=True,
                             fuse_terminal_statistic=fuse_terminal_statistic, fuse_input_vjp=fuse_input_vjp)

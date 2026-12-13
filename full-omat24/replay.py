@@ -62,7 +62,32 @@ TRIAL_FLAGS = {
     "c-rms-exact-terminal": ("c", "E113_TRY_C_RMS_EXACT_TERMINAL"),
     "c-rms-input-vjp": ("c", "E113_TRY_C_RMS_INPUT_VJP"),
     "c-reverse-affine-small-tail": ("c", "E113_TRY_C_REVERSE_AFFINE_SMALL_TAIL"),
+    "c-edge-readout": ("c", "E113_TRY_C_EDGE_READOUT"),
+    "c-final-edge-center": ("c", "E113_TRY_C_FINAL_EDGE_CENTER"),
+    "c-fast-bucket-pack": ("c", "E113_TRY_C_FAST_BUCKET_PACK"),
+    "c-cuda-attention-all": ("c", "E113_TRY_C_CUDA_ATTENTION_ALL"),
+    "c-fast-runtime-preset": ("c", "E113_C_FAST_RUNTIME_PRESET"),
 }
+FAST_NC_PRESET = (
+    "layout-norm-metric-parallel-buckets-bounded-clip-update-stream-host-counts-"
+    "worker-layout-fused-update-worker-topology-reverse-single-metric-nc-async-checks-gc-freeze"
+)
+FAST_C_PRESET = (
+    "layout-norm-metric-parallel-buckets-update-stream-bounded-clip-host-counts-"
+    "worker-layout-fused-update-worker-topology-reverse-single-metric-nc-async-checks-"
+    "exact-reverse-norm-batch-normalizer-readback-gc-freeze"
+)
+STABLE_700MS_C_TRIALS = (
+    "c-bucket-cold-dispatch",
+    "c-reverse-affine-small-tail",
+    "c-rms-input-vjp",
+    "c-rms-exact-terminal",
+    "c-edge-readout",
+    "c-final-edge-center",
+    "c-fast-bucket-pack",
+    "c-cuda-attention-all",
+    "c-fast-runtime-preset",
+)
 STABLE_1P5X_NC_TRIALS = (
     "nc-bucket-cold-dispatch",
     "nc-center-all-widths",
@@ -161,7 +186,7 @@ def validate_config(path, config, handoff, *, reuse=False):
     }
 
 
-def environment(phase, source, output, layout=None, *, atoms_control=False, fast_nc_preset=False):
+def environment(phase, source, output, layout=None, *, atoms_control=False, fast_nc_preset=False, fast_c_preset=False):
     clean = {key: value for key, value in os.environ.items() if not key.startswith(
         ("E113_", "FIELDSENSE_", "LONG_BALANCE_", "NCCL_", "TORCH_NCCL_")
     )}
@@ -172,11 +197,12 @@ def environment(phase, source, output, layout=None, *, atoms_control=False, fast
     )
     env = dict(entry.decode().split("=", 1) for entry in result.split(b"\0") if entry)
     mode = ROOT / "configs" / f"kernels-{phase}.mode"
-    preset = (
-        "layout-norm-metric-parallel-buckets-bounded-clip-update-stream-host-counts-worker-layout-fused-update-worker-topology-reverse-single-metric-nc-async-checks-gc-freeze"
-        if (phase == "nc" and fast_nc_preset)
-        else PRESETS[phase]
-    )
+    if phase == "nc" and fast_nc_preset:
+        preset = FAST_NC_PRESET
+    elif phase == "c" and fast_c_preset:
+        preset = FAST_C_PRESET
+    else:
+        preset = PRESETS[phase]
     if mode.is_file():
         kernel_mode = mode.read_text().strip()
         if phase == "nc":
@@ -184,7 +210,7 @@ def environment(phase, source, output, layout=None, *, atoms_control=False, fast
         env["FIELDSENSE_E113_KERNEL_MODE"] = kernel_mode
         if env["FIELDSENSE_E113_KERNEL_MODE"] and not env.get("TRITON_CACHE_DIR"):
             env["TRITON_CACHE_DIR"] = f"/tmp/e113-triton-{os.geteuid()}"
-        if phase == "c":
+        if phase == "c" and not fast_c_preset:
             preset += "-gc-freeze-gc-trace"
     env.update(
         E113_OTHER_EXPERIMENT=preset,
@@ -302,7 +328,9 @@ def run_phase(phase, path, source, expected, output, *,
         else:
             command += ["--resume-from", str(resume_checkpoint(output, layout, expected))]
     fast_nc = bool(trial_env and trial_env.get("E113_NC_FAST_RUNTIME_PRESET") == "1")
-    env = environment(phase, source, output, layout, atoms_control=atoms_control, fast_nc_preset=fast_nc)
+    fast_c = bool(trial_env and trial_env.get("E113_C_FAST_RUNTIME_PRESET") == "1")
+    env = environment(phase, source, output, layout, atoms_control=atoms_control,
+                      fast_nc_preset=fast_nc, fast_c_preset=fast_c)
     if trial_env:
         env.update(trial_env)
     if pilot_steps is not None:
@@ -382,6 +410,10 @@ def main():
         for name in STABLE_1P5X_NC_TRIALS:
             if name not in selected_trials:
                 selected_trials.append(name)
+    if args.stable_1p5x and "c" in phases:
+        for name in STABLE_700MS_C_TRIALS:
+            if name not in selected_trials:
+                selected_trials.append(name)
     trial_env = {phase: {} for phase in phases}
     for trial in selected_trials:
         phase, key = TRIAL_FLAGS[trial]
@@ -423,8 +455,9 @@ def main():
                     parser.error(f"{phase}: {error}")
             phase_layout = layout / phase if layout is not None else None
             fast_nc = bool(trial_env.get(phase, {}).get("E113_NC_FAST_RUNTIME_PRESET") == "1")
+            fast_c = bool(trial_env.get(phase, {}).get("E113_C_FAST_RUNTIME_PRESET") == "1")
             presets = environment(phase, source, temp / phase, phase_layout,
-                                  atoms_control=args.atoms_control, fast_nc_preset=fast_nc)
+                                  atoms_control=args.atoms_control, fast_nc_preset=fast_nc, fast_c_preset=fast_c)
             schedules[phase]["preset"] = presets["E113_OTHER_EXPERIMENT"]
             schedules[phase]["kernel_mode"] = presets.get("FIELDSENSE_E113_KERNEL_MODE")
             if phase_layout is not None:

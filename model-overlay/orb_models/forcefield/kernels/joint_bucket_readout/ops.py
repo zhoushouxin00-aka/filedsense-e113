@@ -14,6 +14,13 @@ _HAS_TRITON = find_spec("triton") is not None
 
 
 def native_readout(output, positions):
+    if (output.is_cuda and output.is_contiguous() and output.dtype == torch.float32
+            and output.shape[-1] == _FEATURES and positions.is_cuda and positions.is_contiguous()
+            and positions.dtype == torch.int64):
+        from ..ffn_gate.c_pointwise_lib import ensure_c_pointwise_loaded
+
+        if ensure_c_pointwise_loaded():
+            return output[:, 0], torch.ops.e113_c_pointwise_exact.bucket_unpack_edges_d256(output, positions)
     return output[:, 0], output.flatten(0, 1).index_select(0, positions)
 
 
@@ -126,9 +133,16 @@ class _ReadoutAdjoint(torch.autograd.Function):
             record(site, stage, "native", "gradient_layout", tensors, context=shape, site=origin)
             return native_adjoint(center, edges, plan)
         if template.is_cuda:
-            from .triton_impl import launch_adjoint
+            from ..ffn_gate.c_pointwise_lib import ensure_c_pointwise_loaded
 
-            output = launch_adjoint(center, edges, plan, config)
+            if ensure_c_pointwise_loaded():
+                output = torch.ops.e113_c_pointwise_exact.bucket_pack_d256(
+                    center, edges, plan.inverse, plan.rows, plan.width, True
+                )
+            else:
+                from .triton_impl import launch_adjoint
+
+                output = launch_adjoint(center, edges, plan, config)
             record(site, stage, "custom_kernel", "join_verified", tensors, context=(*shape, *config), site=origin)
             return output
         record(site, stage, "native", "backend", tensors, context=shape, site=origin)

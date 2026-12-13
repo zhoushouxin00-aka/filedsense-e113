@@ -32,7 +32,8 @@
 | `7c9beca` / `fbb09e2` | 中断续跑与逐卡计时完整性 | 仅从八卡计时均完整的 checkpoint 恢复并续写后缀 |
 | `690ddc2` / `72d542c` | Triton 远程缓存引发慢步空窗 | 切换至节点本地 `/tmp` Triton 缓存，代表慢步 GPU 空窗降至 `~1 ms` |
 | `04ffe2f` / `b3a728e` | 全量正式长跑对账封存 | Before 中位 `797 ms/step`（稳定跑至 `64,320` 步）；初版 After 中位 `601 ms/step`，`22,772` 步起出现 Loss 突变 |
-| `stable-full-omat24-1p5x`（`full-omat24-kernels` 顶层提交） | 根治全量 NC Loss 突变并达成热机 `≥1.50×` 端到端加速 | 修复非自伴随 Attention F/B1 与末层 1Q/64Q 梯度漂移（全局梯度相对 L2 漂移从 `1.15e-3` 降至 `9.19e-7`），叠加严格 FP32 CUDA 融合算子、DataLoader 并发 LMDB 预热与无阻塞步内校验（`--stable-1p5x`），完成 `1→50,000` 步零尖峰贴合长训，热机稳态 8 卡步时 **`p50 = 530.95 ms`（`1.503×`）、`mean = 532.87 ms`（`1.519×`）** |
+| `25b25fe` (`stable-full-omat24-1p5x`) | 根治全量 NC Loss 突变并达成热机 `≥1.50×` 端到端加速 | 修复非自伴随 Attention F/B1 与末层 1Q/64Q 梯度漂移（全局梯度相对 L2 漂移从 `1.15e-3` 降至 `9.19e-7`），叠加严格 FP32 CUDA 融合算子、DataLoader 并发分片预热与无阻塞步内校验（`--stable-1p5x`），完成 `1→50,000` 步零尖峰贴合长训，热机稳态 8 卡步时 **`p50 = 530.95 ms`（`1.503×`）、`mean = 532.87 ms`（`1.519×`）** |
+| `HEAD` (`full-omat24-kernels` 顶层提交) | 根治全量 C 阶段 `Before`/`After` Loss 尖峰并将 `After` 推进至 **`≤ 700 ms/step`** (`1.532×`) | 校准 NC-50k 热启动 C 学习率至 `1.0e-4` 建立无尖峰 `Before` 基线（消除 `55,080` 步 `1.594` 尖峰）；修复 `reverse_neighborhood` 与 `c_dense_w32` 二阶导误差（全局 B2 梯度相对 L2 误差 `5.28e-6`）；新增 3 个 SM120 严格 FP32 C++ 扩展（`c-rms-input-exact`、`c-pointwise-exact`、V4 `c-attention-exact`，总计 `22` 个原生库）与第 16 层保守力裁剪、零同步 `W=32` 准备及双微批异步校验；完成双机 `1→30,000` 步配对长训（`0` 尖峰，`0` 回退，均值差 `-0.328%`，`[5,001..30,000]` 稳态 **`p50 = 697.6 ms/step` vs `1,068.9 ms/step`，`1.532×`**）及 `1→10,000` 步同源父权重对照（前千步 `0.000%` 误差，热缓存 **`p50 = 697.1 ms/step`**） |
 
 ## 3. 全量 NC Loss 突变根因与 `--stable-1p5x` 最终验收摘要
 
@@ -51,6 +52,22 @@
 | `kernels-stable-1p5x-warm-20k-to-23k` | `20,001 → 23,000`（跨 `21,253` 与 `22,772` 尖峰区复验） | `24,000 / 24,000` 零偏差 | **全程零尖峰**；逐步中位相对差 `4.72%` | `8gpu-host-a` 稳态 `p50 = 535.22 ms`，`p10 = 509.24 ms` |
 
 Nsight Systems 8 卡稳态剖析（`diagnostics/nsys-nc-20261211/nsys-stable-1p5x-final.json`）：`data_wait = 0.32 ms/step`，GPU 活跃占比 **`94.92%`**（纯计算占比 **`94.14%`**），暴露非重叠 NCCL 通信仅 **`4.12 ms/step`**。
+
+### 3.3 全量 OMat24 C（保守力）阶段根因修复与 `≤ 700 ms/step` 验收记录
+
+1. **基线与二阶导（B2）精度根因**：
+   - **`Before` 尖峰根因**：历史 `c-before-from-nc50k` 沿用面向 NC 第 15 步冷启动的 `learning_rate = 4.0e-4`，在从 NC 第 `50,000` 步成熟 EMA 热启动时于第 `55,080` 步（`LR = 3.55e-4`）触发 `1.594` 跨数量级尖峰；将 `configs/c.toml` 校准为 `learning_rate = 1.0e-4` 后彻底根除。
+   - **`After / Kernels` 局部尖峰与早发散根因**：`reverse_neighborhood/triton_impl.py` 反传扇入累加序与原生 `(residual_grad + direct) + reflected` 不一致、`c_dense_w32` 虚拟填充 `log(32 - count)` 及 `0.176776695` 近似引入二阶导漂移；修复后 16 步 × 1.297 亿参数全局 B2 梯度相对 L2 误差降至 **`5.28e-6`**（单步 Loss 最大相对误差 `3.55e-7`）。
+2. **`≤ 700 ms/step` 严格 FP32 加速组件（`build-kernels.py` 核验 `22` 个原生库）**：
+   - 3 个 SM120 `--fmad=false --ftz=false` CUDA C++ 扩展：`c-rms-input-exact-sm120.so`（单趟 RMSNorm B1/B2/末层 VJP `0` 误差，单卡稳态显存从 `~58 GiB` 降至 **`~43 GiB`**）、`c-pointwise-exact-sm120.so`（`float4` FFN Gate/SiLU F+B1+B2 与单趟 `bucket_pack_d256` / `bucket_unpack_edges_d256`）、V4 二维寄存器分块 `c-attention-exact-sm120.so`（`W=33..160` F+B1+B2，配合零同步 `c_dense_w32`）。
+   - 第 16 层保守力 1-Query 末层注意力与未读边分支裁剪（`final_c_center_attention` + `final_edge_tail`）、`c-edge-readout`、`bucket_ragged.py` 消除每步 4 次 `nonzero()` 主机流同步，以及双微批 `nc_async_step_checks` + `batch-normalizer-readback` + `worker_topology` + `prefetch=12`。
+
+| C 阶段运行目录 | 步数区间与父权重 | 有序样本指纹核验 | Loss 稳定性与贴合度 | 稳态 8 卡端到端步时与加速比 |
+| --- | --- | --- | --- | --- |
+| `c-before-stable-lr1e4` | `1 → 30,000`（`before` NC-50k EMA） | `240,000 / 240,000` 零偏差 | **全程零尖峰**（`loss` 从 `0.00141` 平滑降至 `~0.00101`） | `[5,001..30,000]` **`p50 = 1,068.9 ms`**（无抖动 `1,068.4 ms`） |
+| `c-kernels-stable-700ms-lr1e4` | `1 → 30,000`（`kernels` NC-50k EMA） | `240,000 / 240,000` 零偏差 | **全程零尖峰**（`2,288` 万分桶 `0` 回退）；与 `Before` `1..30k` 累计均值差 **`-0.328%`**（逐步中位相对差 `2.01%`） | `[5,001..30,000]` **`p50 = 697.6 ms`**（无抖动 **`697.2 ms`**，`16k–18k` **`695.3 ms`**），**`1.532×`** |
+| `c-kernels-same-parent-10k` | `1 → 10,000`（同源 `before` NC-50k EMA） | `80,000 / 80,000` 零偏差 | **全程零尖峰**；前 `1,000` 步均值差 **`0.000%`**，`[8.5k..10k]` `-0.18%..-0.35%`，累计 **`-0.314%`** | 热缓存 `[5,001..10,000]` **`p50 = 697.1 ms`**（末千步 **`695.5 ms`**），**`1.533×`** |
+| 三代表审计窗口 (`1..35` / `7,861..7,940` / `55,001..55,100`) | 覆盖首窗、`7,898` 旧局部尖峰窗、`55,080` 旧 `1.594` 尖峰窗 | 逐秩样本 `100%` 匹配 | 三窗均**零尖峰**且与 `Before@1e-4` 紧贴重合 | **`p50 = 679.9` / `693.6` / `698.0 ms/step`**（**`1.53× – 1.58×`**，均 **`≤ 700 ms/step`**） |
 
 ## 4. 仓库外实验记录目录索引（`~/mlip/experiments/fieldsense/`）
 
