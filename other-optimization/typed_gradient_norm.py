@@ -12,7 +12,7 @@ def metric_tensors(trainer, entries, *, confidence_indices=None):
 
     squared_norms = []
     confidence_squared_norms = []
-    confidence_maxima = []
+    conf_nonempty_grads = []
     confidence_with_grad = 0
     for index, chunk in enumerate(diagnostics._chunks(entries)):
         gradients = [grad for grad, _ in chunk]
@@ -24,14 +24,19 @@ def metric_tensors(trainer, entries, *, confidence_indices=None):
             confidence_with_grad += len(members)
             selection = members if confidence_indices is None else confidence_indices[index]
             confidence_squared_norms.append(squared[selection].sum())
-            confidence_maxima.extend(
-                gradients[i].to(torch.float64).abs().max() for i in members if gradients[i].numel()
-            )
+            for i in members:
+                if gradients[i].numel():
+                    conf_nonempty_grads.append(gradients[i])
 
     zero = torch.zeros((), dtype=torch.float64, device=trainer.distributed.device)
     total = torch.stack(squared_norms).sum().sqrt() if squared_norms else zero
     confidence = torch.stack(confidence_squared_norms).sum().sqrt() if confidence_squared_norms else zero
-    confidence_max = torch.stack(confidence_maxima).max() if confidence_maxima else zero
+    if conf_nonempty_grads:
+        confidence_max = torch.stack(
+            torch._foreach_norm(conf_nonempty_grads, float("inf"), dtype=torch.float64)
+        ).max()
+    else:
+        confidence_max = zero
     return (total, confidence, confidence_max), confidence_with_grad
 
 

@@ -7,7 +7,8 @@ import torch
 
 from ..reverse_edge_pack.ops import _eligible_tensor
 from ..reverse_edge_pack_op import reverse_edge_pack, reverse_edge_pack_backward
-from ..shape_routes import capture_site, record
+from ..shape_routes import capture_site, enabled as routes_enabled, record
+from ..unpadded_attention.unpadded_c_attention import ensure_c_unpadded_loaded
 
 
 _HAS_TRITON = find_spec("triton") is not None
@@ -115,6 +116,10 @@ def prepare_reverse(edges, baseline, cutoff, reverse, valid, *, verified=False):
             and _plain(baseline, edges.device) and baseline.is_contiguous() and baseline.shape == edges.shape
             and _plain(cutoff, edges.device) and cutoff.is_contiguous() and cutoff.shape == edges.shape[:1]
             and not torch.is_autocast_enabled("cuda")):
+        if not routes_enabled() and edges.is_contiguous() and ensure_c_unpadded_loaded():
+            return torch.ops.e113_unpadded_c.c_reverse_prepare_autograd(
+                edges, baseline, cutoff, reverse, valid
+            )
         return _Prepare.apply(edges, baseline, cutoff, reverse, valid)
     result = native_prepare(edges, baseline, cutoff, reverse, valid, verified=verified)
     record("reverse_neighborhood", "F", "native", "eager_mask_pack", (edges, baseline, cutoff, reverse, valid),

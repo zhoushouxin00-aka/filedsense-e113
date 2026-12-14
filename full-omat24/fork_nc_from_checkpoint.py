@@ -49,12 +49,20 @@ def read_timeline(phase_dir: Path, rank: int, first: int, last: int):
     return content, rows
 
 
-def seed_prefix_telemetry(reference_nc: Path, target_nc: Path, start_step: int, dataset_fingerprint: str) -> dict[str, dict[str, str]]:
+def seed_prefix_telemetry(
+    reference_nc: Path,
+    target_nc: Path,
+    start_step: int,
+    dataset_fingerprint: str,
+    target_layout_sha256: str | None = None,
+) -> dict[str, dict[str, str]]:
     proof: dict[str, dict[str, str]] = {}
     for rank in range(WORLD):
         stem = f"steps-rank-{rank}"
         info = json.loads((reference_nc / f"{stem}.json").read_text())
         info["dataset"] = dataset_fingerprint
+        if target_layout_sha256 is not None:
+            info["layout_sha256"] = target_layout_sha256
         sidecar_bytes = (json.dumps(info, sort_keys=True) + "\n").encode()
         content, _ = read_timeline(reference_nc, rank, 1, start_step)
         (target_nc / f"{stem}.bin").write_bytes(content)
@@ -133,8 +141,13 @@ def verify_and_summarize(reference_nc: Path, target_nc: Path, start_step: int, s
 
     target_ranks = [read_timeline(target_nc, r, first, stop_step)[1] for r in range(WORLD)]
     ref_ranks = [read_timeline(reference_nc, r, first, compare_last)[1] for r in range(WORLD)] if compare_last >= first else None
+    t_layout_sha = json.loads((target_nc / "steps-rank-0.json").read_text()).get("layout_sha256")
+    r_layout_sha = json.loads((reference_nc / "steps-rank-0.json").read_text()).get("layout_sha256")
+    same_rank_layout = (t_layout_sha == r_layout_sha)
+    mask64 = (1 << 64) - 1
 
     digest_mismatches = 0
+    global_wave_mismatches = 0
     loss_rel_diffs: list[float] = []
     loss_abs_diffs: list[float] = []
     max_loss_step = first
@@ -158,9 +171,22 @@ def verify_and_summarize(reference_nc: Path, target_nc: Path, start_step: int, s
 
         if ref_ranks is not None and step_num <= compare_last:
             r_rows = [ref_ranks[r][idx] for r in range(WORLD)]
-            for r in range(WORLD):
-                if t_rows[r][3:8] != r_rows[r][3:8]:
-                    digest_mismatches += 1
+            if same_rank_layout:
+                for r in range(WORLD):
+                    if t_rows[r][3:8] != r_rows[r][3:8]:
+                        digest_mismatches += 1
+            t_glob = (
+                sum(t_rows[r][3] for r in range(WORLD)),
+                sum(t_rows[r][6] for r in range(WORLD)) & mask64,
+                sum(t_rows[r][7] for r in range(WORLD)) & mask64,
+            )
+            r_glob = (
+                sum(r_rows[r][3] for r in range(WORLD)),
+                sum(r_rows[r][6] for r in range(WORLD)) & mask64,
+                sum(r_rows[r][7] for r in range(WORLD)) & mask64,
+            )
+            if t_glob != r_glob:
+                global_wave_mismatches += 1
             r_wall = (max(row[2] for row in r_rows) - min(row[1] for row in r_rows)) / 1e6
             ref_walls.append(r_wall)
             if idx >= eff_skip:
@@ -175,8 +201,10 @@ def verify_and_summarize(reference_nc: Path, target_nc: Path, start_step: int, s
                 max_loss_rel = rd
                 max_loss_step = step_num
 
-    if digest_mismatches != 0:
+    if same_rank_layout and digest_mismatches != 0:
         raise RuntimeError(f"Detected {digest_mismatches} ordered sample digest mismatches against Before reference!")
+    if global_wave_mismatches != 0:
+        raise RuntimeError(f"Detected {global_wave_mismatches} global 8-rank wave sample-set mismatches against Before reference!")
 
     def pct(vals: list[float], q: float) -> float:
         if not vals:
@@ -190,7 +218,9 @@ def verify_and_summarize(reference_nc: Path, target_nc: Path, start_step: int, s
         "stop_step": stop_step,
         "replayed_steps": num_steps,
         "compared_steps_vs_before": len(loss_rel_diffs),
+        "same_rank_layout": same_rank_layout,
         "sample_digest_mismatches": digest_mismatches,
+        "global_wave_sample_set_mismatches": global_wave_mismatches,
         "loss_alignment": {
             "mean_rel_diff": statistics.mean(loss_rel_diffs) if loss_rel_diffs else None,
             "median_rel_diff": statistics.median(loss_rel_diffs) if loss_rel_diffs else None,
@@ -244,6 +274,12 @@ def main() -> None:
     parser.add_argument("--check-only", action="store_true")
     parser.add_argument("--stable-1p5x", action="store_true",
                         help="Enable the verified drift-free >=1.50x strict-FP32 NC recipe.")
+    parser.add_argument("--unpadded", action="store_true",
+                        help="Enable the strict-FP32 SM120 unpadded NC recipe.")
+    parser.add_argument("--peak-window", type=str, default=None,
+                        help="Optional step window (e.g. '50:160') for FIELDSENSE_E113_PEAK_WINDOW VRAM recording.")
+    parser.add_argument("--rank-compute-telemetry", action="store_true",
+                        help="Record barrier-free per-rank pure-GPU compute telemetry into <output>/nc/rank-compute.")
     parser.add_argument("--kernel-trial", action="append", choices=tuple(replay.TRIAL_FLAGS), default=[])
     args = parser.parse_args()
 
@@ -259,7 +295,11 @@ def main() -> None:
         parser.error(f"Output directory already exists: {output}")
 
     selected_trials = list(args.kernel_trial)
-    if args.stable_1p5x:
+    if args.unpadded:
+        for name in replay.UNPADDED_NC_TRIALS:
+            if name not in selected_trials:
+                selected_trials.append(name)
+    elif args.stable_1p5x:
         for name in replay.STABLE_1P5X_NC_TRIALS:
             if name not in selected_trials:
                 selected_trials.append(name)
@@ -298,6 +338,10 @@ def main() -> None:
     fast_nc = trial_env.get("E113_NC_FAST_RUNTIME_PRESET") == "1"
     env = replay.environment("nc", source, phase_dir, layout_nc, fast_nc_preset=fast_nc)
     env.update(trial_env)
+    if args.peak_window:
+        env["FIELDSENSE_E113_PEAK_WINDOW"] = args.peak_window
+    if args.rank_compute_telemetry:
+        env["E113_RANK_COMPUTE_TELEMETRY_DIR"] = str(output / "rank-compute")
 
     proof = {
         "schema": "e113-nc-verified-long-run-v1",
@@ -335,7 +379,9 @@ def main() -> None:
         handoff.write_config(output / "nc.toml", config)
         if args.start_step > 0:
             target_fp = compute_target_data_fingerprint(output / "nc.toml", source)
-            prefix_proof = seed_prefix_telemetry(ref_nc, phase_dir, args.start_step, target_fp)
+            prefix_proof = seed_prefix_telemetry(
+                ref_nc, phase_dir, args.start_step, target_fp, receipt["ranks_sha256"]
+            )
             proof["target_data_fingerprint"] = target_fp
             proof["seeded_prefix"] = prefix_proof
             resume_ckpt_arg = str(args.checkpoint.resolve())

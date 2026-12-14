@@ -98,6 +98,11 @@ NC = (
         (KERNELS / "rms_norm_columns" / "nc_fused_b1.cu",),
         EXACT_FLAGS,
     ),
+    Extension(
+        "e113_unpadded_nc", CAPTURES / "nc-unpadded-attention-sm120.so",
+        (KERNELS / "unpadded_attention" / "unpadded_nc_attention.cu",),
+        CUDA_FLAGS,
+    ),
 )
 C = (
     Extension(
@@ -155,6 +160,12 @@ C = (
         CAPTURES / "c-attention-exact-sm120.so",
         (KERNELS / "c_manual_attention" / "c_attention_exact.cu",),
         EXACT_FLAGS,
+    ),
+    Extension(
+        "e113_unpadded_c",
+        CAPTURES / "c-unpadded-attention-sm120.so",
+        (KERNELS / "unpadded_attention" / "unpadded_c_attention.cu",),
+        CUDA_FLAGS,
     ),
 )
 

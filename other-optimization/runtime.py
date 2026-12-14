@@ -159,14 +159,26 @@ def install(trainer_module):
         from slice_backward_exact import load_prebuilt
 
         load_prebuilt(Path(__file__).parent / "build-slice-v211" / "e113_slice_backward_exact.so")
-    if main_layout_enabled and not worker_layout_enabled:
-        from static_layout import install as static_layout
+    unpadded_nc = os.environ.get("E113_NC_TRY_UNPADDED_ATTENTION") == "1"
+    unpadded_c = os.environ.get("E113_TRY_C_UNPADDED_ATTENTION") == "1"
+    is_direct_arch = experiment.startswith("typed-norm-") or experiment in nc_fast_experiments
+    unpadded_attention = (unpadded_nc and is_direct_arch) or (unpadded_c and not is_direct_arch)
+    unpadded_active = None
+    if unpadded_attention:
+        from contextvars import ContextVar
+        from unpadded_csr_layout import install as install_unpadded_csr
 
-        static_layout(trainer_module)
-    if worker_layout_enabled:
-        from worker_layout import install as worker_layout
+        unpadded_active = ContextVar("e113_unpadded_attention_active", default=False)
+        install_unpadded_csr(trainer_module, active_var=unpadded_active, use_worker_loader=worker_layout_enabled)
+    else:
+        if main_layout_enabled and not worker_layout_enabled:
+            from static_layout import install as static_layout
 
-        worker_layout(trainer_module)
+            static_layout(trainer_module)
+        if worker_layout_enabled:
+            from worker_layout import install as worker_layout
+
+            worker_layout(trainer_module)
     if topology_mode is not None:
         from worker_topology import install as worker_topology
 
@@ -208,6 +220,7 @@ def install(trainer_module):
         from parallel_pointwise import install as parallel_pointwise
 
         edge_override = None
+        node_override = None
         if os.environ.get("E113_NC_TRY_FFN_RMS_RESIDUAL") == "1" and "edge-ffn-residual-nc" in modes:
             from orb_models.forcefield.kernels.ffn_rms_residual.route import edge_operation as rms_edge_operation
 
@@ -217,34 +230,52 @@ def install(trainer_module):
             from orb_models.forcefield.kernels.edge_ffn_residual.ops import edge_operation
 
             edge_override = edge_operation()
-        parallel_pointwise(streams=compute_lanes, edge_override=edge_override)
+        elif unpadded_c and not is_direct_arch:
+            from orb_models.forcefield.kernels.unpadded_attention.c_fast_blocks import (
+                c_ffn_edge_residual_override,
+                c_ffn_node_residual_override,
+            )
+
+            edge_override = c_ffn_edge_residual_override
+            node_override = c_ffn_node_residual_override
+        parallel_pointwise(streams=compute_lanes, edge_override=edge_override, node_override=node_override)
     if experiment == "layout-norm-metric-parallel-heads":
         from parallel_conservative_heads import install as parallel_heads
 
         parallel_heads()
     if "parallel-buckets" in experiment:
-        from parallel_attention_buckets import install as parallel_buckets
-
         architecture = "direct" if (experiment.startswith("typed-norm-") or experiment in nc_fast_experiments) else "conservative"
-        full_bucket = "balanced" if "-buckets-balanced-" in experiment else None
-        pack_inputs = None
-        if "pack" in modes:
-            from orb_models.forcefield.kernels.bucket_pack import configure_bucket_pack
-
-            pack_inputs = configure_bucket_pack(trainer_module, collect=False)
-        use_nc_live_output = (
-            architecture == "direct"
-            and ("live-output-w64-nc" in modes or os.environ.get("E113_NC_TRY_LIVE_OUTPUT_ALL") == "1")
-        )
-        use_edge_readout = "edge-readout" in modes or os.environ.get("E113_TRY_C_EDGE_READOUT") == "1"
         use_final_center = "final-center-nc" in modes or os.environ.get("E113_TRY_C_FINAL_EDGE_CENTER") == "1"
-        parallel_buckets(trainer_module, architecture=architecture, full_bucket=full_bucket,
-                         lease_outputs=lease_bucket_outputs, streams=compute_lanes,
-                         pack_inputs=pack_inputs, edge_readout=use_edge_readout,
-                         joint_input_pack="joint-input-pack" in modes,
-                         c_input_adjoint="c-input-adjoint" in modes,
-                         final_center=use_final_center,
-                         nc_live_output=use_nc_live_output)
+        if unpadded_attention:
+            from unpadded_attention_runtime import install as install_unpadded_attention
+
+            install_unpadded_attention(
+                trainer_module,
+                active_var=unpadded_active,
+                architecture=architecture,
+                final_center=use_final_center,
+            )
+        else:
+            from parallel_attention_buckets import install as parallel_buckets
+
+            full_bucket = "balanced" if "-buckets-balanced-" in experiment else None
+            pack_inputs = None
+            if "pack" in modes:
+                from orb_models.forcefield.kernels.bucket_pack import configure_bucket_pack
+
+                pack_inputs = configure_bucket_pack(trainer_module, collect=False)
+            use_nc_live_output = (
+                architecture == "direct"
+                and ("live-output-w64-nc" in modes or os.environ.get("E113_NC_TRY_LIVE_OUTPUT_ALL") == "1")
+            )
+            use_edge_readout = "edge-readout" in modes or os.environ.get("E113_TRY_C_EDGE_READOUT") == "1"
+            parallel_buckets(trainer_module, architecture=architecture, full_bucket=full_bucket,
+                             lease_outputs=lease_bucket_outputs, streams=compute_lanes,
+                             pack_inputs=pack_inputs, edge_readout=use_edge_readout,
+                             joint_input_pack="joint-input-pack" in modes,
+                             c_input_adjoint="c-input-adjoint" in modes,
+                             final_center=use_final_center,
+                             nc_live_output=use_nc_live_output)
     if "-update-stream" in experiment:
         from parameter_update_stream import install as parameter_update_stream
 
@@ -307,6 +338,10 @@ def install(trainer_module):
         from c_release_wave_one import install as c_release_wave_one
 
         c_release_wave_one(trainer_module)
+    if telemetry_dir := os.environ.get("E113_RANK_COMPUTE_TELEMETRY_DIR"):
+        from rank_compute_telemetry import install as install_rank_compute_telemetry
+
+        install_rank_compute_telemetry(trainer_module, telemetry_dir)
     if output := os.environ.get("E113_OTHER_AUDIT_DIR"):
         from audit import install as audit
 

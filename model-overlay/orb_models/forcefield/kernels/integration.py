@@ -129,7 +129,7 @@ def _add_operator_sites(tree):
 
 def _install_reverse_neighborhood(recipe, *, pair_nc=False, pair_forward_nc=False, affine_large_nc=False,
                                   raw_pair_nc=False, strict_pair=False, exact_order_paired_input_vjp=False,
-                                  mlp_update=None):
+                                  mlp_update=None, mlp_residual=None):
     from .reverse_neighborhood_op import prepare_reverse
     from .shape_routes import record
 
@@ -215,6 +215,8 @@ def _install_reverse_neighborhood(recipe, *, pair_nc=False, pair_forward_nc=Fals
             packed, residual = prepare_reverse(edges, baseline, cutoff, reverse, valid,
                                                verified=verified(reverse, valid))
             normalized = self.norm(packed) if exact_norm is None else exact_norm(self.norm, packed)
+        if mlp_residual is not None:
+            return mlp_residual(self, normalized, residual)
         update = self.mlp(normalized) if mlp_update is None else mlp_update(self, normalized)
         return residual + update
 
@@ -269,26 +271,28 @@ def install(trainer_module, mode):
         from .final_edge_tail.install import install as install_final_edge_tail
         from .qkv_unbind.install import install as install_qkv_unbind
 
-        self_adjoint_ghost = os.getenv("E113_NC_TRY_SELF_ADJOINT_GHOST") == "1"
-        compact_ghost_norm = os.getenv("E113_NC_TRY_COMPACT_GHOST_NORM") == "1"
-        ghost_tile32 = os.getenv("E113_NC_TRY_GHOST_TILE32") == "1"
-        nc_live_output = os.getenv("E113_NC_TRY_LIVE_OUTPUT_ALL") == "1"
-        native_nc_prepad = os.getenv("E113_NC_TRY_PHYSICAL_BIAS_CACHE") == "1"
-        native_nc_shared = native_nc_prepad or os.getenv("E113_NC_TRY_SHARED_ADJOINT") == "1"
-        install_ragged(efficient=True, dense_nc=True, dense_nc_ghost=True,
-                       dense_nc_ghost_small=True, widths=(32, 64),
-                       nc_live_output=nc_live_output,
-                       native_nc_cached=native_nc_shared or os.getenv("E113_NC_TRY_CACHED_BIAS") == "1",
-                       native_nc_shared=native_nc_shared, native_nc_prepad=native_nc_prepad,
-                       self_adjoint_ghost=self_adjoint_ghost,
-                       compact_ghost_norm=compact_ghost_norm,
-                       ghost_tile32=ghost_tile32)
+        if os.getenv("E113_NC_TRY_UNPADDED_ATTENTION") != "1":
+            self_adjoint_ghost = os.getenv("E113_NC_TRY_SELF_ADJOINT_GHOST") == "1"
+            compact_ghost_norm = os.getenv("E113_NC_TRY_COMPACT_GHOST_NORM") == "1"
+            ghost_tile32 = os.getenv("E113_NC_TRY_GHOST_TILE32") == "1"
+            nc_live_output = os.getenv("E113_NC_TRY_LIVE_OUTPUT_ALL") == "1"
+            native_nc_prepad = os.getenv("E113_NC_TRY_PHYSICAL_BIAS_CACHE") == "1"
+            native_nc_shared = native_nc_prepad or os.getenv("E113_NC_TRY_SHARED_ADJOINT") == "1"
+            install_ragged(efficient=True, dense_nc=True, dense_nc_ghost=True,
+                           dense_nc_ghost_small=True, widths=(32, 64),
+                           nc_live_output=nc_live_output,
+                           native_nc_cached=native_nc_shared or os.getenv("E113_NC_TRY_CACHED_BIAS") == "1",
+                           native_nc_shared=native_nc_shared, native_nc_prepad=native_nc_prepad,
+                           self_adjoint_ghost=self_adjoint_ghost,
+                           compact_ghost_norm=compact_ghost_norm,
+                           ghost_tile32=ghost_tile32)
         if os.getenv("E113_NC_TRY_RMS_NORM_COLUMNS") == "1":
             from .rms_norm_columns.install import install as install_rms_norm_columns
 
             rms_col_lib = optimization / "build-rms-norm-columns-v211" / "e113_rms_norm_columns.so"
             install_rms_norm_columns(rms_col_lib, phase="nc")
-        install_qkv_unbind("nc", report=bool(os.environ.get("E113_OTHER_AUDIT_DIR")))
+        if os.getenv("E113_NC_TRY_UNPADDED_ATTENTION") != "1":
+            install_qkv_unbind("nc", report=bool(os.environ.get("E113_OTHER_AUDIT_DIR")))
         use_geometry_group = os.getenv("E113_NC_TRY_GEOMETRY_GROUP") == "1"
         install_final_edge_tail(trainer_module, report=True, center=True,
                                 shape_sites=shape_sites and not use_geometry_group)
@@ -339,7 +343,12 @@ def install(trainer_module, mode):
     else:
         install_terminal_affine(captures / "c-reverse-norm-terminal-affine-r88.so",
                                 affine_library=affine_library, report=True)
-    _install_reverse_neighborhood(recipe)
+    c_rev_mlp_residual = None
+    if os.getenv("E113_TRY_C_UNPADDED_ATTENTION") == "1":
+        from .unpadded_attention.c_fast_blocks import c_reverse_mlp_residual
+
+        c_rev_mlp_residual = c_reverse_mlp_residual
+    _install_reverse_neighborhood(recipe, mlp_residual=c_rev_mlp_residual)
     if os.getenv("E113_TRY_C_FINAL_EDGE_CENTER") == "1":
         from .final_edge_tail.install import install as install_final_edge_tail
 
@@ -387,7 +396,8 @@ def install(trainer_module, mode):
         _pet_transformer.manual_attention = partial(manual_fused_deep_attention, native_fallback=fallback,
                                                    strict_reference_graph=strict_deep_graph)
     four_warps = mode == c
-    install_ragged(widths=(32,), dense_c_w32=four_warps, dense_c_w32_second_warps=4 if four_warps else 8)
+    if os.getenv("E113_TRY_C_UNPADDED_ATTENTION") != "1":
+        install_ragged(widths=(32,), dense_c_w32=four_warps, dense_c_w32_second_warps=4 if four_warps else 8)
 
     original = torch.nn.RMSNorm.forward
     fuse_terminal_statistic = os.getenv("E113_TRY_C_RMS_EXACT_TERMINAL") == "1"
@@ -406,5 +416,10 @@ def install(trainer_module, mode):
 
     torch.nn.RMSNorm.forward = forward
     install_silu_adjoint("c")
-    install_qkv_unbind("c", report=bool(os.environ.get("E113_OTHER_AUDIT_DIR")))
-    install_geometry_cat("c", report=True, shape_sites=shape_sites)
+    if os.getenv("E113_TRY_C_UNPADDED_ATTENTION") != "1":
+        install_qkv_unbind("c", report=bool(os.environ.get("E113_OTHER_AUDIT_DIR")))
+        install_geometry_cat("c", report=True, shape_sites=shape_sites)
+    else:
+        from .unpadded_attention.c_fast_blocks import install_c_fast_blocks
+
+        install_c_fast_blocks(report=True, shape_sites=shape_sites)

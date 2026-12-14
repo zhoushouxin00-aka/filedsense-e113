@@ -56,9 +56,11 @@ OPTIONAL_NC_TRIALS = {
     "E113_NC_TRY_RMS_NORM_COLUMNS",
     "E113_NC_TRY_EDGE_GATE_BIAS_EXACT",
     "E113_NC_TRY_REVERSE_SILU_BIAS",
+    "E113_NC_TRY_UNPADDED_ATTENTION",
 }
 OPTIONAL_C_TRIALS = {
     "E113_TRY_C_CUDA_ATTENTION_ALL",
+    "E113_TRY_C_UNPADDED_ATTENTION",
     "E113_TRY_C_DEEP_CACHED_FUSED_VJP",
     "E113_TRY_C_EDGE_READOUT",
     "E113_TRY_C_FAST_BUCKET_PACK",
@@ -216,7 +218,7 @@ def configure(trainer_module, active, phase, *, exact_graph):
         extra_ok = selected == dict.fromkeys(TRIALS.get(phase, ()), "1")
     if (phase not in PRESETS or not exact_graph or os.getenv("E113_OTHER_EXPERIMENT") not in ALLOWED_PRESETS[phase]
             or os.getenv("FIELDSENSE_E113_KERNEL_MODE") != MODES[phase]
-            or os.getenv("E113_FIXED_BALANCE") != "t16-t17-full-epoch"
+            or os.getenv("E113_FIXED_BALANCE") not in {"t16-t17-full-epoch", "unpadded-full-epoch"}
             or not extra_ok):
         raise ValueError("Cold dispatch is limited to the sealed NC and C R8 candidate graphs")
     from orb_models.forcefield.kernels.shape_routes import record

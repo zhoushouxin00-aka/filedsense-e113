@@ -84,16 +84,17 @@ def build_c_environment(mode: str, source: Path, phase_dir: Path, layout_c: Path
 
     if mode == "before":
         raw_env.pop("FIELDSENSE_E113_KERNEL_MODE", None)
-    elif mode == "kernels":
+    elif mode in ("kernels", "unpadded"):
         kernel_mode = (ROOT / "configs" / "kernels-c.mode").read_text().strip()
         raw_env["FIELDSENSE_E113_KERNEL_MODE"] = kernel_mode
         if not raw_env.get("TRITON_CACHE_DIR"):
             raw_env["TRITON_CACHE_DIR"] = f"/tmp/e113-triton-{os.geteuid()}"
-        if legacy_kernels:
+        if legacy_kernels and mode == "kernels":
             preset += "-gc-freeze-gc-trace"
         else:
             preset = replay.FAST_C_PRESET
-            for trial in QUALIFIED_C_TRIALS:
+            trials = replay.UNPADDED_C_TRIALS if mode == "unpadded" else QUALIFIED_C_TRIALS
+            for trial in trials:
                 phase, key = replay.TRIAL_FLAGS[trial]
                 if phase != "c":
                     raise ValueError(f"Unexpected non-C trial {trial}")
@@ -103,9 +104,10 @@ def build_c_environment(mode: str, source: Path, phase_dir: Path, layout_c: Path
 
     raw_env["NCCL_DEBUG"] = "WARN"
 
+    balance_mode = "unpadded-full-epoch" if mode == "unpadded" else "t16-t17-full-epoch"
     raw_env.update(
         E113_OTHER_EXPERIMENT=preset,
-        E113_FIXED_BALANCE="t16-t17-full-epoch",
+        E113_FIXED_BALANCE=balance_mode,
         LONG_BALANCE_LOADER=str(PLANS),
         FIELDSENSE_TRAINING_SOURCE=str(source),
         FIELDSENSE_PROFILE_PATH=str(phase_dir),
@@ -129,8 +131,8 @@ def build_c_environment(mode: str, source: Path, phase_dir: Path, layout_c: Path
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=("before", "kernels"), required=True,
-                        help="'before' disables custom C kernels (04ffe2f baseline); 'kernels' enables 25b25fe C operators.")
+    parser.add_argument("--mode", choices=("before", "kernels", "unpadded"), required=True,
+                        help="'before' disables custom C kernels (04ffe2f baseline); 'kernels' enables c8cf2d6 C operators; 'unpadded' enables unpadded SM120 C operators.")
     parser.add_argument("--nc-checkpoint", type=Path, required=True,
                         help="Path to the parent NC checkpoint (ema/step-*.pt or checkpoints/step-*.pt).")
     parser.add_argument("--output", type=Path, required=True,
@@ -146,6 +148,10 @@ def main() -> None:
                         help="Use only configs/kernels-c.mode without the 25b25fe <1e-6 qualified C trials.")
     parser.add_argument("--resume", action="store_true",
                         help="Resume an existing C run in --output from its last fully timed checkpoint.")
+    parser.add_argument("--peak-window", type=str, default=None,
+                        help="Optional step window (e.g. '50:160') for FIELDSENSE_E113_PEAK_WINDOW VRAM recording.")
+    parser.add_argument("--rank-compute-telemetry", action="store_true",
+                        help="Record barrier-free per-rank pure-GPU compute telemetry into <output>/c/rank-compute.")
     parser.add_argument("--check-only", action="store_true",
                         help="Validate parent checkpoint, layout, and C config on CPU without launching GPUs.")
     args = parser.parse_args()
@@ -184,6 +190,10 @@ def main() -> None:
     env, trial_env = build_c_environment(
         args.mode, source, phase_dir, layout_c, legacy_kernels=args.legacy_kernels
     )
+    if args.peak_window:
+        env["FIELDSENSE_E113_PEAK_WINDOW"] = args.peak_window
+    if args.rank_compute_telemetry:
+        env["E113_RANK_COMPUTE_TELEMETRY_DIR"] = str(output / "rank-compute")
 
     config = replay.config_for_phase("c", phase_dir, target_manifest, parent)
     config["runtime"]["checkpoint_every_steps"] = int(args.checkpoint_every_steps)

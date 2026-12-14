@@ -8,7 +8,19 @@
 | `baseline-before-kernels` | T16/T17 分批、绑核、通信与运行时优化 | `./run-baseline.sh` |
 | `stable-kernels` | T16/T17 上复验过的 NC R131、C R123/R132 算子组合 | `./run-kernels.sh` |
 
-## 全量 OMat24 稳定加速配方（`--stable-1p5x`：NC `531 ms/step` · C `≤ 700 ms/step`）
+## 全量 OMat24 无 Padding CSR 计算与一脉相承负载均衡配方（`--unpadded`：NC `492.6 ms/step` · C `599.3 ms/step`）
+
+在 `--stable-1p5x` 分桶配方之上，将 16 层 PET Transformer 的 `bucket32` 填充张量（`[B_j, W_j, 256]`）重构为**完全无 Padding 的紧凑 CSR 计算流**（`[N, 1024]` / `[N, 256]` 节点 token + `[E, 256]` 有向边 token + `int32` CSR 邻域索引，`24` 个 SM120 原生扩展库），并设计了 **`NC → C` 一脉相承（`UnpaddedCPlanner(UnpaddedNCPlanner)`）的无 Padding 负载均衡器**：
+
+1. **一脉相承的 `NC → C` 无 Padding 负载均衡谱系**（`long-balance/plans/unpadded_balance.py`）：
+   - **`UnpaddedNCPlanner`（一阶基类）**：基于无填充精确加性图代价基 $(n_s, E_s, Q_{\text{tile32},s}, Q_{\text{csr},s})$（$R^2 = 0.9480$），执行 1,024 构型单点 LPT 贪心装箱 + 向量化多轮 2-opt min-max `pack_wave` 求解 + 反单调物理卡位映射，将 8 卡单步前向纯计算跨卡极差从旧 T16 的 `6.68 ms` 压降至 **`4.13 ms`（`-38.2%`）**。
+   - **`UnpaddedCPlanner(UnpaddedNCPlanner)`（继承扩展子类）**：直接复用 `NC` 的 `pack_wave` 求解器内核，叠加 `F + B1 + B2` 二阶导标定权重（$R^2 = 0.9860$）、单波激活显存护栏、双波 `W1 + W2` 反单调互补配对与联合双波累计极差微调，将 Wave-1 `F+B1+B2` 跨卡极差从旧 T17 的 `20.71 ms` 压降至 **`8.14–8.28 ms`（`-60.7%`）**（双波累计极差 `25.34 → 10.90 ms`，`-57.0%`）。
+2. **SM120 无 Padding CSR 算子与纯 C++ `CompositeImplicitAutograd` 残差旁路融合**：
+   - **NC 阶段（`e113_unpadded_nc`）**：按度数四级自适应调度（`W32`/`W64`/`W128` 单 CTA 寄存器/SRAM 融合核 + `>128` 流式核）与 C++ `Function<T>` 整层注意力融合，8 卡稳态端到端步时降至 **`492.64 ms/step`**（`1 → 50,000` 全程长训中位 `503.72 ms/step`；相对 `Before` 加速 **`1.623×`**，相对全量 `Original` **`1.941×`** / 1M 基线 **`2.026×`**，**Canonical MFU `43.64%`** / Unpadded MFU `40.40%`），峰值 `reserved` 显存降至 **`46.56 GiB`**（较 `Before` 省 **`19.00 GiB`**）。
+   - **C 阶段（`e113_unpadded_c` + `e113_c_rms_input_exact`）**：全层级 `F + B1 + B2` 无填充注意力、15 层分组几何融合、纯 C++ `CompositeImplicitAutograd` 节点（零 Python GIL 穿越）、`c_col_sum_fp32` 偏置归约，以及 Attention 节点/边与 FFN 节点/边四路残差旁路的寄存器级 / cuBLAS `beta=1` 融合；30,000 步长训稳态端到端步时降至 **`599.34 ms/step`**（同机 200 步基准 `601.78 ms`；相对 `Before` 加速 **`1.792×`**，相对全量 `Original` **`2.674×`** / 1M 基线 **`2.726×`**，**Canonical MFU `35.60%`** / Unpadded MFU `33.08%`），峰值 `reserved` 显存降至 **`29.54 GiB`**（较 `c8cf2d6` 再省 **`11.45 GiB`**、较 `Before` 省 **`25.80 GiB`**）。
+   - **等长完整无断点长程 Loss 贴合验收**：`NC` 完整 `1 → 50,000` 步与 `Before` 全程均值差仅 **`+0.055%`**（末 5,000 步 **`-0.004%`**，全程零尖峰、算子 `0` 回退）；`C` 从 `Before` NC-50k EMA 起跑完整 `1 → 30,000` 步与 `Before` 全程均值差 **`+0.928%`**（前 15,000 步 **`-0.351%`**、末 2,000 步 **`-0.779%`**，全程 `960,000` 次注意力调用 `0` 回退）。
+
+## 全量 OMat24 稳定分桶加速配方（`--stable-1p5x`：NC `531 ms/step` · C `≤ 700 ms/step`）
 
 针对全量 OMat24（1.008 亿样本）严格 FP32 两阶段长训中的 **Loss 突变**与**端到端吞吐**两类核心问题，`--stable-1p5x`（及 C 阶段独立启动器 `full-omat24/launch_c_from_nc_checkpoint.py`）已完成根治与双机 8×RTX PRO 5000 长程配对验收：
 

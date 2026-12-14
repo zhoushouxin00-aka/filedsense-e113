@@ -169,10 +169,9 @@ class ReverseNormBackward : public torch::autograd::Function<ReverseNormBackward
 #ifdef E113_REVERSE_NORM_FUSE_ROWS
       if (flat.size(0) >= 32 && float4_aligned(flat) && float4_aligned(flat_grad) &&
           float4_aligned(direction) && float4_aligned(weight)) {
-        const auto squared = rstd.pow(2);
-        const auto cubed = rstd.pow(3);
+        at::Tensor empty_pow;
         std::tie(input_result, grad_result, weight_result) = reduce_reverse_layer_norm_rows_cuda(
-            flat, flat_grad, weight, direction, values[4], rstd, squared, cubed);
+            flat, flat_grad, weight, direction, values[4], rstd, empty_pow, empty_pow);
         row_fusion_calls.fetch_add(1, std::memory_order_relaxed);
         return {grad_result.view_as(grad), input_result.view_as(input), weight_result, {}, {}, {}, {}, {}, {}};
       }

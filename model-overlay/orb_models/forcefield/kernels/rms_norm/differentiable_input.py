@@ -8,6 +8,7 @@ from ..shape_routes import enabled, record
 from .exact_graph import _record_b2_direction
 from .exact_graph_fused import _FusedTerminalRmsNorm, _compatible
 from .native import first_vjp
+from .statistic_terminal_kernels import _ensure_exact_rms_lib
 
 
 class _InputFirstVjp(torch.autograd.Function):
@@ -77,7 +78,20 @@ class _FusedInputRmsNorm(_FusedTerminalRmsNorm):
         return _FusedTerminalRmsNorm._backward(ctx, upstream, inv_rms_grad, graph_first_vjp)
 
 
+_FP32_EPS = float(torch.finfo(torch.float32).eps)
+
+
 def rms_norm(x, weight, eps, *, prune_affine=False, outer_columns=False):
+    if (
+        not enabled()
+        and x.shape[-1] in (256, 1024)
+        and 0 < x.numel() < 2**31 - 1024
+        and (x.data_ptr() & 15) == 0
+        and (weight.data_ptr() & 15) == 0
+        and _ensure_exact_rms_lib()
+    ):
+        eps_val = _FP32_EPS if eps is None else float(eps)
+        return torch.ops.e113_c_rms_input_exact.rms_input_autograd(x, weight, eps_val)
     affine = weight.view_as(weight) if prune_affine else weight
     output, _ = _FusedInputRmsNorm.apply(x, affine, eps, prune_affine, outer_columns)
     return output

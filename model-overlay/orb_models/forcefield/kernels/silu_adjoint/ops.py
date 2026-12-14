@@ -6,6 +6,7 @@ from importlib.util import find_spec
 import torch
 from torch.nn import functional as F
 
+from ..ffn_gate.c_pointwise_lib import ensure_c_pointwise_loaded
 from ..shape_routes import capture_site, enabled, record
 
 
@@ -188,4 +189,6 @@ def silu(x):
         return _native_forward(x, "tensor_shape")
     if not x.requires_grad or not torch.is_grad_enabled() or torch.is_autocast_enabled("cuda"):
         return _native_forward(x, "autograd_or_autocast")
+    if not enabled() and x.numel() % 4 == 0 and ensure_c_pointwise_loaded():
+        return torch.ops.e113_c_pointwise_exact.silu_autograd(x)
     return _SiLU.apply(x)

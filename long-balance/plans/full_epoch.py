@@ -71,7 +71,7 @@ def _assign_partial(indices, costs, world):
     return [[indices[index] for index in sorted(slot)] for slot in slots]
 
 
-def install(config, world, assign_pairs, *, owners=None):
+def install(config, world, assign_pairs, *, owners=None, mode_name=None):
     """Enable full-epoch balancing on the native streaming training sampler."""
     from orbv3_repro.data.sampler import StreamingShardBatchSampler, _Cursor
 
@@ -154,5 +154,5 @@ def install(config, world, assign_pairs, *, owners=None):
     reassigned._e113_fixed_balance = True
     StreamingShardBatchSampler._iter_from = reassigned
     StreamingShardBatchSampler.__len__ = length
-    mode = "atoms-full-epoch" if owners is None else "t16-t17-full-epoch"
+    mode = mode_name or ("atoms-full-epoch" if owners is None else "t16-t17-full-epoch")
     print(f"Fixed-cardinality E113 balancing: {mode}", flush=True)

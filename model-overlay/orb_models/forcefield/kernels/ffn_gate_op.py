@@ -2,7 +2,8 @@
 
 import torch
 from torch.nn import functional as F
-from .shape_routes import capture_site, record, restore_site
+from .ffn_gate.c_pointwise_lib import ensure_c_pointwise_loaded
+from .shape_routes import capture_site, enabled as routes_enabled, record, restore_site
 
 
 def reference(projected, standard=False):
@@ -98,4 +99,6 @@ def ffn_gate(projected, standard=False):
             or not projected.is_contiguous() or torch.is_autocast_enabled("cuda")):
         record("ffn_sigmoid_gate", "F", "native", "standard_or_runtime_guard", (projected,))
         return reference(projected, standard)
+    if not routes_enabled() and ensure_c_pointwise_loaded():
+        return torch.ops.e113_c_pointwise_exact.gate_autograd(projected)
     return _Gate.apply(projected)

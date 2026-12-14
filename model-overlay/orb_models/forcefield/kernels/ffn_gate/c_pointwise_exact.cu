@@ -1,6 +1,7 @@
 #include <ATen/ATen.h>
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
+#include <torch/csrc/autograd/custom_function.h>
 #include <torch/library.h>
 
 #include <cuda.h>
@@ -12,6 +13,17 @@ namespace {
 
 __device__ __forceinline__ float exact_sigmoid(float x) {
   return __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-x)));
+}
+
+__device__ __forceinline__ void divmod_width(int64_t idx, int64_t width, int64_t& r, int64_t& c) {
+  if ((width & (width - 1)) == 0) {
+    int shift = __ffsll(static_cast<long long>(width)) - 1;
+    r = idx >> shift;
+    c = idx & (width - 1);
+  } else {
+    r = idx / width;
+    c = idx - r * width;
+  }
 }
 
 // -----------------------------------------------------------------------------
@@ -26,8 +38,8 @@ __global__ void gate_forward_vec4_kernel(
   int64_t total4 = rows * width_vec4;
   if (idx4 >= total4) return;
 
-  int64_t r = idx4 / width_vec4;
-  int64_t c4 = idx4 - r * width_vec4;
+  int64_t r, c4;
+  divmod_width(idx4, width_vec4, r, c4);
   const float4* proj4 = reinterpret_cast<const float4*>(projected);
   float4* out4 = reinterpret_cast<float4*>(out);
 
@@ -58,8 +70,8 @@ __global__ void gate_backward_vec4_kernel(
   int64_t total4 = rows * width_vec4;
   if (idx4 >= total4) return;
 
-  int64_t r = idx4 / width_vec4;
-  int64_t c4 = idx4 - r * width_vec4;
+  int64_t r, c4;
+  divmod_width(idx4, width_vec4, r, c4);
   const float4* proj4 = reinterpret_cast<const float4*>(projected);
   const float4* up4 = reinterpret_cast<const float4*>(upstream);
   const float4* pri4 = kAccum ? reinterpret_cast<const float4*>(prior) : nullptr;
@@ -165,8 +177,8 @@ __global__ void gate_double_backward_vec4_kernel(
   int64_t total4 = rows * width_vec4;
   if (idx4 >= total4) return;
 
-  int64_t r = idx4 / width_vec4;
-  int64_t c4 = idx4 - r * width_vec4;
+  int64_t r, c4;
+  divmod_width(idx4, width_vec4, r, c4);
   const float4* proj4 = reinterpret_cast<const float4*>(projected);
   const float4* up4 = reinterpret_cast<const float4*>(upstream);
   const float4* dir4 = reinterpret_cast<const float4*>(direction);
@@ -585,6 +597,139 @@ at::Tensor bucket_unpack_edges_d256_op(
   return out;
 }
 
+using torch::autograd::AutogradContext;
+using torch::autograd::variable_list;
+
+class CGateB1Node : public torch::autograd::Function<CGateB1Node> {
+ public:
+  static at::Tensor forward(
+      AutogradContext* ctx,
+      const at::Tensor& projected,
+      const at::Tensor& upstream) {
+    ctx->set_materialize_grads(false);
+    auto out = gate_backward_op(projected, upstream);
+    ctx->save_for_backward({projected, upstream});
+    return out;
+  }
+
+  static variable_list backward(AutogradContext* ctx, variable_list grads) {
+    const auto& direction = grads[0];
+    if (!direction.defined()) return {at::Tensor(), at::Tensor()};
+    const auto s = ctx->get_saved_variables();
+    auto [g_proj, g_up] = gate_double_backward_op(s[0], s[1], direction);
+    return {
+        ctx->needs_input_grad(0) ? g_proj : at::Tensor(),
+        ctx->needs_input_grad(1) ? g_up : at::Tensor()};
+  }
+};
+
+class CGateFwdNode : public torch::autograd::Function<CGateFwdNode> {
+ public:
+  static at::Tensor forward(AutogradContext* ctx, const at::Tensor& projected) {
+    ctx->set_materialize_grads(false);
+    auto out = gate_forward_op(projected);
+    ctx->save_for_backward({projected});
+    return out;
+  }
+
+  static variable_list backward(AutogradContext* ctx, variable_list grads) {
+    const auto& upstream = grads[0];
+    if (!upstream.defined() || !ctx->needs_input_grad(0)) return {at::Tensor()};
+    const auto s = ctx->get_saved_variables();
+    if (!at::GradMode::is_enabled()) {
+      return {gate_backward_op(s[0], upstream)};
+    }
+    return {CGateB1Node::apply(s[0], upstream)};
+  }
+};
+
+at::Tensor gate_autograd_op(const at::Tensor& projected) {
+  return CGateFwdNode::apply(projected);
+}
+
+class CGateAccumFwdNode : public torch::autograd::Function<CGateAccumFwdNode> {
+ public:
+  static variable_list forward(AutogradContext* ctx, const at::Tensor& projected) {
+    ctx->set_materialize_grads(false);
+    auto output = gate_forward_op(projected);
+    auto projected_output = projected.view_as(projected);
+    ctx->save_for_backward({projected_output});
+    return {output, projected_output};
+  }
+
+  static variable_list backward(AutogradContext* ctx, variable_list grads) {
+    const auto& upstream = grads[0];
+    const auto& projected_adjoint = grads[1];
+    if (!ctx->needs_input_grad(0) || (!upstream.defined() && !projected_adjoint.defined())) {
+      return {at::Tensor()};
+    }
+    if (!upstream.defined()) {
+      return {projected_adjoint};
+    }
+    const auto s = ctx->get_saved_variables();
+    const auto& projected = s[0];
+    if (!at::GradMode::is_enabled() && projected_adjoint.defined() && projected_adjoint.is_contiguous()) {
+      return {gate_accum_first_op(projected, upstream, projected_adjoint)};
+    }
+    at::Tensor direct = at::GradMode::is_enabled()
+        ? CGateB1Node::apply(projected, upstream)
+        : gate_backward_op(projected, upstream);
+    return {projected_adjoint.defined() ? (direct + projected_adjoint) : direct};
+  }
+};
+
+at::Tensor gate_accum_autograd_op(const at::Tensor& projected) {
+  return CGateAccumFwdNode::apply(projected)[0];
+}
+
+class CSiluB1Node : public torch::autograd::Function<CSiluB1Node> {
+ public:
+  static at::Tensor forward(
+      AutogradContext* ctx,
+      const at::Tensor& x,
+      const at::Tensor& upstream) {
+    ctx->set_materialize_grads(false);
+    auto up_c = upstream.contiguous();
+    auto out = silu_first_op(x, up_c);
+    ctx->save_for_backward({x, up_c});
+    return out;
+  }
+
+  static variable_list backward(AutogradContext* ctx, variable_list grads) {
+    const auto& direction = grads[0];
+    if (!direction.defined()) return {at::Tensor(), at::Tensor()};
+    const auto s = ctx->get_saved_variables();
+    const bool nx = ctx->needs_input_grad(0);
+    const bool ng = ctx->needs_input_grad(1);
+    auto [dx, dg] = silu_second_op(s[0], s[1], direction.contiguous(), nx, ng);
+    return {dx, dg};
+  }
+};
+
+class CSiluFwdNode : public torch::autograd::Function<CSiluFwdNode> {
+ public:
+  static at::Tensor forward(AutogradContext* ctx, const at::Tensor& x) {
+    ctx->set_materialize_grads(false);
+    auto out = at::silu(x);
+    ctx->save_for_backward({x});
+    return out;
+  }
+
+  static variable_list backward(AutogradContext* ctx, variable_list grads) {
+    const auto& upstream = grads[0];
+    if (!upstream.defined() || !ctx->needs_input_grad(0)) return {at::Tensor()};
+    const auto s = ctx->get_saved_variables();
+    if (!at::GradMode::is_enabled()) {
+      return {silu_first_op(s[0], upstream.contiguous())};
+    }
+    return {CSiluB1Node::apply(s[0], upstream)};
+  }
+};
+
+at::Tensor silu_autograd_op(const at::Tensor& x) {
+  return CSiluFwdNode::apply(x);
+}
+
 }  // namespace
 
 TORCH_LIBRARY(e113_c_pointwise_exact, m) {
@@ -592,8 +737,11 @@ TORCH_LIBRARY(e113_c_pointwise_exact, m) {
   m.def("gate_backward(Tensor projected, Tensor upstream) -> Tensor");
   m.def("gate_accum_first(Tensor projected, Tensor upstream, Tensor prior) -> Tensor");
   m.def("gate_double_backward(Tensor projected, Tensor upstream, Tensor direction) -> (Tensor, Tensor)");
+  m.def("gate_autograd(Tensor projected) -> Tensor");
+  m.def("gate_accum_autograd(Tensor projected) -> Tensor");
   m.def("silu_first(Tensor x, Tensor upstream) -> Tensor");
   m.def("silu_second(Tensor x, Tensor upstream, Tensor direction, bool needs_x, bool needs_upstream) -> (Tensor, Tensor)");
+  m.def("silu_autograd(Tensor x) -> Tensor");
   m.def("bucket_pack_d256(Tensor? center, Tensor? compact, Tensor inverse, int rows, int width, bool add_positive_zero) -> Tensor");
   m.def("bucket_unpack_edges_d256(Tensor tokens, Tensor positions) -> Tensor");
 }
@@ -607,4 +755,10 @@ TORCH_LIBRARY_IMPL(e113_c_pointwise_exact, CUDA, m) {
   m.impl("silu_second", &silu_second_op);
   m.impl("bucket_pack_d256", &bucket_pack_d256_op);
   m.impl("bucket_unpack_edges_d256", &bucket_unpack_edges_d256_op);
+}
+
+TORCH_LIBRARY_IMPL(e113_c_pointwise_exact, CompositeImplicitAutograd, m) {
+  m.impl("gate_autograd", &gate_autograd_op);
+  m.impl("gate_accum_autograd", &gate_accum_autograd_op);
+  m.impl("silu_autograd", &silu_autograd_op);
 }

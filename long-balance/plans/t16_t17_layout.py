@@ -8,6 +8,8 @@ import numpy as np
 
 
 SCHEMA = "e113-full-epoch-t16-t17-derived-v1"
+UNPADDED_SCHEMA = "e113-full-epoch-unpadded-lineage-v1"
+ALLOWED_SCHEMAS = {SCHEMA, UNPADDED_SCHEMA}
 
 
 def hash_file(path):
@@ -51,7 +53,10 @@ def read_layout(directory, config, world, *, verify_file=False):
     expected = layout_identity(config, manifest, world)
     with (directory / "receipt.json").open() as handle:
         receipt = json.load(handle)
-    if receipt["layout"] != expected:
+    actual = dict(receipt["layout"])
+    actual_schema = actual.pop("schema", None)
+    expected_body = {k: v for k, v in expected.items() if k != "schema"}
+    if actual_schema not in ALLOWED_SCHEMAS or actual != expected_body:
         raise ValueError(f"Rank layout differs from the dataset or training recipe at {directory}")
     path = directory / "ranks.npy"
     owners = np.load(path, mmap_mode="r", allow_pickle=False)

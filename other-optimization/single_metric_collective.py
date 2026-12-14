@@ -18,8 +18,22 @@ def make_reducer(architecture):
 
     code = SCHEMA[architecture]
     keys = KEYS[code]
+    n_keys = len(keys)
     proof_index = keys.index(PROOF_KEY)
     counter = {"fixed": 0, "fallback": 0}
+    buffers: dict[torch.device, tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.cuda.Stream, torch.cuda.Event]] = {}
+
+    def _get_buffers(device: torch.device):
+        entry = buffers.get(device)
+        if entry is None:
+            pin_in = torch.empty((n_keys, 2), dtype=torch.float64, device="cpu", pin_memory=True)
+            pin_out = torch.empty((n_keys, 2), dtype=torch.float64, device="cpu", pin_memory=True)
+            gpu_buf = torch.empty((n_keys, 2), dtype=torch.float64, device=device)
+            hp_stream = torch.cuda.Stream(device=device, priority=-1)
+            done_event = torch.cuda.Event()
+            entry = (pin_in, pin_out, gpu_buf, hp_stream, done_event)
+            buffers[device] = entry
+        return entry
 
     def reduce(trainer, sums, counts, empty_buckets, *, include_counts):
         context = trainer.distributed
@@ -30,10 +44,22 @@ def make_reducer(architecture):
         # expected single observation of gradient_accumulation_steps doubles as
         # a schema check. Its published value and count keep the stock slots.
         valid = fixed_schema(trainer, sums, counts, empty_buckets) == code and counts.get(PROOF_KEY) == 1.0
-        host = [[float(sums.get(key, 0.0)), float(counts.get(key, 0))] for key in keys] if valid else [[0.0, 0.0]] * len(keys)
-        values = torch.tensor(host, dtype=torch.float64, device=context.device)
-        dist.all_reduce(values, op=dist.ReduceOp.SUM)
-        result = values.tolist()
+        host = [[float(sums.get(key, 0.0)), float(counts.get(key, 0))] for key in keys] if valid else [[0.0, 0.0]] * n_keys
+        device = context.device
+        if device.type == "cuda":
+            pin_in, pin_out, gpu_buf, hp_stream, done_event = _get_buffers(device)
+            pin_in.copy_(torch.tensor(host, dtype=torch.float64))
+            with torch.cuda.stream(hp_stream):
+                gpu_buf.copy_(pin_in, non_blocking=True)
+                dist.all_reduce(gpu_buf, op=dist.ReduceOp.SUM)
+                pin_out.copy_(gpu_buf, non_blocking=True)
+                done_event.record(hp_stream)
+            done_event.synchronize()
+            result = pin_out.tolist()
+        else:
+            values = torch.tensor(host, dtype=torch.float64, device=device)
+            dist.all_reduce(values, op=dist.ReduceOp.SUM)
+            result = values.tolist()
         if result[proof_index][1] != context.world_size:
             # The proof count is an exact integer. All ranks now use original
             # variable-schema collectives, discarding the provisional sum.

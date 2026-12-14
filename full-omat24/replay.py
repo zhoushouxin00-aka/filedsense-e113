@@ -43,6 +43,7 @@ TRIAL_FLAGS = {
     "nc-rms-norm-columns": ("nc", "E113_NC_TRY_RMS_NORM_COLUMNS"),
     "nc-edge-gate-bias-exact": ("nc", "E113_NC_TRY_EDGE_GATE_BIAS_EXACT"),
     "nc-reverse-silu-bias": ("nc", "E113_NC_TRY_REVERSE_SILU_BIAS"),
+    "nc-unpadded-attention": ("nc", "E113_NC_TRY_UNPADDED_ATTENTION"),
     "nc-fast-runtime-preset": ("nc", "E113_NC_FAST_RUNTIME_PRESET"),
     "c-bucket-cold-dispatch": ("c", COLD_BUCKET_DISPATCH),
     "c-w32-native-prefix": ("c", "E113_TRY_C_W32_NATIVE_PREFIX"),
@@ -66,6 +67,7 @@ TRIAL_FLAGS = {
     "c-final-edge-center": ("c", "E113_TRY_C_FINAL_EDGE_CENTER"),
     "c-fast-bucket-pack": ("c", "E113_TRY_C_FAST_BUCKET_PACK"),
     "c-cuda-attention-all": ("c", "E113_TRY_C_CUDA_ATTENTION_ALL"),
+    "c-unpadded-attention": ("c", "E113_TRY_C_UNPADDED_ATTENTION"),
     "c-fast-runtime-preset": ("c", "E113_C_FAST_RUNTIME_PRESET"),
 }
 FAST_NC_PRESET = (
@@ -106,6 +108,8 @@ STABLE_1P5X_NC_TRIALS = (
     "nc-reverse-silu-bias",
     "nc-fast-runtime-preset",
 )
+UNPADDED_NC_TRIALS = (*STABLE_1P5X_NC_TRIALS, "nc-unpadded-attention")
+UNPADDED_C_TRIALS = (*STABLE_700MS_C_TRIALS, "c-unpadded-attention")
 
 sys.path[:0] = [str(HARNESS), str(PLANS)]
 from full_epoch import validate_pilot_window, wave_layout
@@ -212,9 +216,14 @@ def environment(phase, source, output, layout=None, *, atoms_control=False, fast
             env["TRITON_CACHE_DIR"] = f"/tmp/e113-triton-{os.geteuid()}"
         if phase == "c" and not fast_c_preset:
             preset += "-gc-freeze-gc-trace"
+    balance_mode = "atoms-full-epoch" if atoms_control else "t16-t17-full-epoch"
+    if not atoms_control and layout is not None and (Path(layout) / "receipt.json").is_file():
+        if json.loads((Path(layout) / "receipt.json").read_text()).get("layout", {}).get("schema") == "e113-full-epoch-unpadded-lineage-v1":
+            balance_mode = "unpadded-full-epoch"
+    env["NCCL_DEBUG"] = "WARN"
     env.update(
         E113_OTHER_EXPERIMENT=preset,
-        E113_FIXED_BALANCE="atoms-full-epoch" if atoms_control else "t16-t17-full-epoch",
+        E113_FIXED_BALANCE=balance_mode,
         LONG_BALANCE_LOADER=str(PLANS),
         FIELDSENSE_TRAINING_SOURCE=str(source),
         FIELDSENSE_PROFILE_PATH=str(output),
@@ -384,6 +393,8 @@ def main():
     parser.add_argument("--route-audit", type=Path, help="Write per-rank actual training operator routes.")
     parser.add_argument("--stable-1p5x", action="store_true",
                         help="Enable the verified drift-free >=1.50x strict-FP32 NC recipe.")
+    parser.add_argument("--unpadded", action="store_true",
+                        help="Enable the strict-FP32 SM120 unpadded NC and C attention recipe.")
     parser.add_argument("--kernel-trial", action="append", choices=tuple(TRIAL_FLAGS), default=[])
     args = parser.parse_args()
     if (args.pilot_phase is None) != (args.pilot_steps is None) or (
@@ -406,21 +417,31 @@ def main():
         parser.error("--route-audit requires --output")
     phases = (args.pilot_phase,) if args.pilot_phase else tuple(PRESETS)
     selected_trials = list(args.kernel_trial)
-    if args.stable_1p5x and "nc" in phases:
-        for name in STABLE_1P5X_NC_TRIALS:
-            if name not in selected_trials:
-                selected_trials.append(name)
-    if args.stable_1p5x and "c" in phases:
-        for name in STABLE_700MS_C_TRIALS:
-            if name not in selected_trials:
-                selected_trials.append(name)
+    if args.unpadded:
+        if "nc" in phases:
+            for name in UNPADDED_NC_TRIALS:
+                if name not in selected_trials:
+                    selected_trials.append(name)
+        if "c" in phases:
+            for name in UNPADDED_C_TRIALS:
+                if name not in selected_trials:
+                    selected_trials.append(name)
+    elif args.stable_1p5x:
+        if "nc" in phases:
+            for name in STABLE_1P5X_NC_TRIALS:
+                if name not in selected_trials:
+                    selected_trials.append(name)
+        if "c" in phases:
+            for name in STABLE_700MS_C_TRIALS:
+                if name not in selected_trials:
+                    selected_trials.append(name)
     trial_env = {phase: {} for phase in phases}
     for trial in selected_trials:
         phase, key = TRIAL_FLAGS[trial]
         if phase not in trial_env:
             parser.error(f"{trial} requires the {phase} phase")
         trial_env[phase][key] = phase if key == COLD_BUCKET_DISPATCH else "1"
-    if any(trial_env.values()) and args.output is None and not args.stable_1p5x:
+    if any(trial_env.values()) and args.output is None and not (args.stable_1p5x or args.unpadded):
         parser.error("Kernel trials require --output")
     source_first_step = args.pilot_source_first_step or 1
     layout = args.layout.resolve() if args.layout is not None else None

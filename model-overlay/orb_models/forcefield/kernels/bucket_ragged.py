@@ -168,7 +168,7 @@ def install(*, compact_output=False, efficient=False, routed=False, dense_nc=Fal
     def metadata(self, endpoint, n, weights):
         result = original_metadata(self, endpoint, n, weights)
         entries = current.get()
-        if entries is not None:
+        if entries is not None and isinstance(result, tuple):
             for group, _, _, positions in result[0]:
                 bucket_weights = group.weights
                 width = bucket_weights.shape[1]

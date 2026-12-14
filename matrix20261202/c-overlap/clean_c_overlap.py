@@ -79,6 +79,8 @@ def install(trainer_module, *, state_vector=None, iter_normalizers=None, buffer_
             native_gradients.__closure__,
         )
     active = ContextVar("clean_c_overlap_window", default=None)
+    pinned_deltas: dict[tuple[torch.device, torch.dtype], torch.Tensor] = {}
+    delta_events: dict[torch.device, torch.cuda.Event] = {}
 
     def frozen_buffers(model):
         buffers = []
@@ -169,7 +171,22 @@ def install(trainer_module, *, state_vector=None, iter_normalizers=None, buffer_
         # The in-flight normalizer reductions can run during the scan.
         native_gradients(self)
         if batch_readback:
-            deltas = torch.stack([check.delta_tensor() for check in window.pending]).tolist()
+            stacked = torch.stack([check.delta_tensor() for check in window.pending])
+            dev = stacked.device
+            buf_key = (dev, stacked.dtype)
+            host_deltas = pinned_deltas.get(buf_key)
+            if host_deltas is None or host_deltas.numel() < stacked.numel():
+                host_deltas = torch.empty(max(stacked.numel(), 4), dtype=stacked.dtype, device="cpu", pin_memory=True)
+                pinned_deltas[buf_key] = host_deltas
+            view = host_deltas[: stacked.numel()]
+            view.copy_(stacked, non_blocking=True)
+            ev = delta_events.get(dev)
+            if ev is None:
+                ev = torch.cuda.Event()
+                delta_events[dev] = ev
+            ev.record(torch.cuda.current_stream(dev))
+            ev.synchronize()
+            deltas = view.tolist()
         else:
             deltas = [check.delta() for check in window.pending]
         window.pending.clear()

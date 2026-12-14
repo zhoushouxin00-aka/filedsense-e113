@@ -253,6 +253,7 @@ def install(trainer_module, *, frozen_buffer_guard=None):
 
     active: ContextVar[_StepWindow | None] = ContextVar("e113_nc_async_step_window", default=None)
     copy_events: dict[torch.device, torch.cuda.Event] = {}
+    pinned_buffers: dict[tuple[torch.device, torch.dtype], torch.Tensor] = {}
     counters = {
         "fast_steps": 0,
         "cpu_target_hits": 0,
@@ -437,7 +438,12 @@ def install(trainer_module, *, frozen_buffer_guard=None):
 
         transfers: list[tuple[list[tuple[Any, torch.Tensor]], torch.Tensor]] = []
         for dtype, items in groups.items():
-            host_buf = torch.empty(len(items), dtype=dtype, device="cpu", pin_memory=True)
+            key_buf = (device, dtype)
+            cached = pinned_buffers.get(key_buf)
+            if cached is None or cached.numel() < len(items):
+                cached = torch.empty(max(len(items), 32), dtype=dtype, device="cpu", pin_memory=True)
+                pinned_buffers[key_buf] = cached
+            host_buf = cached[: len(items)]
             host_buf.copy_(torch.stack([tensor for _, tensor in items]), non_blocking=True)
             transfers.append((items, host_buf))
 

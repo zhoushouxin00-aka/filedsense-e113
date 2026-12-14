@@ -71,7 +71,7 @@ class HostTopology(NamedTuple):
 
     @property
     def graph(self):
-        return self.batch.graph if type(self.batch) is worker_layout.PrefetchedGraph else self.batch
+        return self.batch.graph if hasattr(self.batch, "layouts") and hasattr(self.batch, "graph") else self.batch
 
     @property
     def system_id(self):
@@ -80,7 +80,7 @@ class HostTopology(NamedTuple):
 
 def collate_graphs(samples, *, base, mode):
     batch = base(samples)
-    graph = batch.graph if type(batch) is worker_layout.PrefetchedGraph else batch
+    graph = batch.graph if hasattr(batch, "layouts") and hasattr(batch, "graph") else batch
     count = graph.n_node
     if count.device.type != "cpu" or count.dtype != torch.long or count.ndim != 1:
         return HostTopology(batch, None, None, None)
@@ -269,7 +269,14 @@ def install(trainer_module, *, mode="reverse"):
         original_init(self, *args, **kwargs)
         model = self.config.get("model", {})
         loader = self.data.train_loader
-        if (type(loader) is DataLoader and loader.collate_fn in (batch_graphs, worker_layout.collate_graphs)
+        allowed_collates = [batch_graphs, worker_layout.collate_graphs]
+        try:
+            import unpadded_csr_layout
+
+            allowed_collates.append(unpadded_csr_layout.collate_csr_graphs)
+        except ImportError:
+            pass
+        if (type(loader) is DataLoader and loader.collate_fn in tuple(allowed_collates)
                 and loader is not getattr(self.data, "validation_loader", None) and loader.num_workers > 0
                 and model.get("architecture") in ("direct", "conservative") and static_layout.matches_model_config(model)
                 and not self.config.get("denoising", {}).get("enabled") and not self.runtime.balanced_batching):

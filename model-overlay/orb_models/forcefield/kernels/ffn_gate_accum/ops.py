@@ -2,6 +2,7 @@
 
 import torch
 
+from ..ffn_gate.c_pointwise_lib import ensure_c_pointwise_loaded
 from ..ffn_gate_op import _GateBackward, _reference_backward, ffn_gate, reference
 from ..shape_routes import capture_site, enabled, record, restore_site
 
@@ -87,5 +88,7 @@ def ffn_gate_accum(projected, standard=False):
             or not torch.is_grad_enabled() or not projected.requires_grad):
         record("c_gate_accum", "F", "delegated", "runtime_guard", (projected,))
         return ffn_gate(projected, standard)
+    if not enabled() and ensure_c_pointwise_loaded():
+        return torch.ops.e113_c_pointwise_exact.gate_accum_autograd(projected)
     output, _ = _GateWithProjectedOutput.apply(projected)
     return output

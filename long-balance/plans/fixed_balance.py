@@ -115,24 +115,24 @@ def install(config_path):
     mode = os.environ.get("E113_FIXED_BALANCE", "")
     if not mode:
         return
-    modes = ("atoms", "orb-cost", "orb-exact", "atoms-full-epoch", "t16-t17-full-epoch")
+    modes = ("atoms", "orb-cost", "orb-exact", "atoms-full-epoch", "t16-t17-full-epoch", "unpadded-full-epoch")
     if mode not in modes:
         raise ValueError(f"E113_FIXED_BALANCE must be one of {', '.join(modes)}")
     with Path(config_path).open("rb") as f:
         config = tomllib.load(f)
     world = int(os.environ["WORLD_SIZE"])
-    if mode in ("atoms-full-epoch", "t16-t17-full-epoch"):
+    if mode in ("atoms-full-epoch", "t16-t17-full-epoch", "unpadded-full-epoch"):
         from full_epoch import install as install_full_epoch
 
         owners = None
-        if mode == "t16-t17-full-epoch":
+        if mode in ("t16-t17-full-epoch", "unpadded-full-epoch"):
             from t16_t17_layout import read_layout
 
             directory = os.environ.get("E113_FULL_EPOCH_LAYOUT")
             if not directory:
-                raise ValueError("Set E113_FULL_EPOCH_LAYOUT for t16-t17-full-epoch mode")
+                raise ValueError(f"Set E113_FULL_EPOCH_LAYOUT for {mode} mode")
             owners = read_layout(directory, config, world)
-        install_full_epoch(config, world, assign_pairs, owners=owners)
+        install_full_epoch(config, world, assign_pairs, owners=owners, mode_name=mode)
         return
     data = config["data"]
     runtime = config["runtime"]
