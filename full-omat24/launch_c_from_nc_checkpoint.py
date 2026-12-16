@@ -62,7 +62,7 @@ def validate_nc_parent_checkpoint(ckpt_path: Path, handoff) -> dict[str, object]
     }
 
 
-def build_c_environment(mode: str, source: Path, phase_dir: Path, layout_c: Path, *, legacy_kernels: bool) -> tuple[dict[str, str], dict[str, str]]:
+def build_c_environment(mode: str, source: Path, phase_dir: Path, layout_c: Path, *, legacy_kernels: bool, precision: str = "fp32") -> tuple[dict[str, str], dict[str, str]]:
     clean = {
         key: value
         for key, value in os.environ.items()
@@ -118,7 +118,7 @@ def build_c_environment(mode: str, source: Path, phase_dir: Path, layout_c: Path
     try:
         os.environ.clear()
         os.environ.update(raw_env)
-        env = replay.worker_environment("fp32")
+        env = replay.worker_environment(precision)
     finally:
         os.environ.clear()
         os.environ.update(previous)
@@ -133,6 +133,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("before", "kernels", "unpadded"), required=True,
                         help="'before' disables custom C kernels (04ffe2f baseline); 'kernels' enables c8cf2d6 C operators; 'unpadded' enables unpadded SM120 C operators.")
+    parser.add_argument("--precision", choices=("fp32", "tf32"), default="fp32",
+                        help="CUDA precision policy ('fp32' strict IEEE FP32 or 'tf32' TensorFloat-32).")
     parser.add_argument("--nc-checkpoint", type=Path, required=True,
                         help="Path to the parent NC checkpoint (ema/step-*.pt or checkpoints/step-*.pt).")
     parser.add_argument("--output", type=Path, required=True,
@@ -188,7 +190,7 @@ def main() -> None:
 
     receipt = json.loads((layout_c / "receipt.json").read_text())
     env, trial_env = build_c_environment(
-        args.mode, source, phase_dir, layout_c, legacy_kernels=args.legacy_kernels
+        args.mode, source, phase_dir, layout_c, legacy_kernels=args.legacy_kernels, precision=args.precision
     )
     if args.peak_window:
         env["FIELDSENSE_E113_PEAK_WINDOW"] = args.peak_window
@@ -201,6 +203,7 @@ def main() -> None:
     proof = {
         "schema": "e113-c-from-nc-checkpoint-v1",
         "mode": args.mode,
+        "precision": args.precision,
         "legacy_kernels": bool(args.legacy_kernels),
         "output": str(output),
         "layout_c": str(layout_c),
@@ -227,7 +230,9 @@ def main() -> None:
         if not output.is_dir():
             raise FileNotFoundError(f"--resume requested, but {output} does not exist")
         saved_proof = json.loads((output / "c-launch.json").read_text())
-        for key in ("mode", "ranks_sha256", "manifest_fingerprint", "preset", "kernel_mode", "kernel_trials", "nc_parent"):
+        for key in ("mode", "precision", "ranks_sha256", "manifest_fingerprint", "preset", "kernel_mode", "kernel_trials", "nc_parent"):
+            if key == "precision" and key not in saved_proof and proof.get(key) == "fp32":
+                continue
             if saved_proof.get(key) != proof.get(key):
                 raise ValueError(f"Cannot resume with modified {key}: {saved_proof.get(key)!r} != {proof.get(key)!r}")
         replay.validate_config(config_path, config, handoff, reuse=True)
@@ -244,7 +249,7 @@ def main() -> None:
         "--nproc-per-node=8", "--max-restarts=0", "--no-python",
         "/bin/bash", str(HERE / "rank-exec.sh"),
         sys.executable, "-B", str(HERE / "timed_worker.py"),
-        "--precision", "fp32",
+        "--precision", args.precision,
         "--config", str(config_path),
     ]
     if args.stop_step > 0:

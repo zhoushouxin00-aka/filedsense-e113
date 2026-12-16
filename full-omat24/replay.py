@@ -190,7 +190,7 @@ def validate_config(path, config, handoff, *, reuse=False):
     }
 
 
-def environment(phase, source, output, layout=None, *, atoms_control=False, fast_nc_preset=False, fast_c_preset=False):
+def environment(phase, source, output, layout=None, *, atoms_control=False, fast_nc_preset=False, fast_c_preset=False, precision="fp32", before=False):
     clean = {key: value for key, value in os.environ.items() if not key.startswith(
         ("E113_", "FIELDSENSE_", "LONG_BALANCE_", "NCCL_", "TORCH_NCCL_")
     )}
@@ -207,7 +207,9 @@ def environment(phase, source, output, layout=None, *, atoms_control=False, fast
         preset = FAST_C_PRESET
     else:
         preset = PRESETS[phase]
-    if mode.is_file():
+    if before:
+        env.pop("FIELDSENSE_E113_KERNEL_MODE", None)
+    elif mode.is_file():
         kernel_mode = mode.read_text().strip()
         if phase == "nc":
             kernel_mode = kernel_mode.removesuffix("+edge-gate-bias-exact-nc")
@@ -235,7 +237,10 @@ def environment(phase, source, output, layout=None, *, atoms_control=False, fast
     try:
         os.environ.clear()
         os.environ.update(env)
-        return worker_environment("fp32")
+        out_env = worker_environment(precision)
+        if before:
+            out_env.pop("FIELDSENSE_E113_KERNEL_MODE", None)
+        return out_env
     finally:
         os.environ.clear()
         os.environ.update(previous)
@@ -311,7 +316,7 @@ def resume_checkpoint(output, layout, expected):
 
 def run_phase(phase, path, source, expected, output, *,
               layout=None, atoms_control=False, pilot_steps=None, pilot_source_first_step=1, resume=False,
-              route_audit=None, pilot_include_tail=False, trial_env=None):
+              route_audit=None, pilot_include_tail=False, trial_env=None, precision="fp32", before=False):
     status = output / "completed.json"
     if resume and status.is_file():
         completed = json.loads(status.read_text())
@@ -323,7 +328,7 @@ def run_phase(phase, path, source, expected, output, *,
     command = [
         sys.executable, "-B", "-m", "torch.distributed.run", "--standalone",
         "--nproc-per-node=8", "--max-restarts=0", "--no-python", "/bin/bash", str(HERE / "rank-exec.sh"),
-        sys.executable, "-B", str(HERE / "timed_worker.py"), "--precision", "fp32", "--config", str(path),
+        sys.executable, "-B", str(HERE / "timed_worker.py"), "--precision", precision, "--config", str(path),
     ]
     if pilot_steps is not None:
         command += ["--stop-after-steps", str(pilot_steps)]
@@ -339,7 +344,7 @@ def run_phase(phase, path, source, expected, output, *,
     fast_nc = bool(trial_env and trial_env.get("E113_NC_FAST_RUNTIME_PRESET") == "1")
     fast_c = bool(trial_env and trial_env.get("E113_C_FAST_RUNTIME_PRESET") == "1")
     env = environment(phase, source, output, layout, atoms_control=atoms_control,
-                      fast_nc_preset=fast_nc, fast_c_preset=fast_c)
+                      fast_nc_preset=fast_nc, fast_c_preset=fast_c, precision=precision, before=before)
     if trial_env:
         env.update(trial_env)
     if pilot_steps is not None:
@@ -395,6 +400,10 @@ def main():
                         help="Enable the verified drift-free >=1.50x strict-FP32 NC recipe.")
     parser.add_argument("--unpadded", action="store_true",
                         help="Enable the strict-FP32 SM120 unpadded NC and C attention recipe.")
+    parser.add_argument("--precision", choices=("fp32", "tf32"), default="fp32",
+                        help="CUDA precision policy ('fp32' strict IEEE FP32 or 'tf32' TensorFloat-32).")
+    parser.add_argument("--before", action="store_true",
+                        help="Disable custom kernels (Before Kernel baseline).")
     parser.add_argument("--kernel-trial", action="append", choices=tuple(TRIAL_FLAGS), default=[])
     args = parser.parse_args()
     if (args.pilot_phase is None) != (args.pilot_steps is None) or (
@@ -478,7 +487,8 @@ def main():
             fast_nc = bool(trial_env.get(phase, {}).get("E113_NC_FAST_RUNTIME_PRESET") == "1")
             fast_c = bool(trial_env.get(phase, {}).get("E113_C_FAST_RUNTIME_PRESET") == "1")
             presets = environment(phase, source, temp / phase, phase_layout,
-                                  atoms_control=args.atoms_control, fast_nc_preset=fast_nc, fast_c_preset=fast_c)
+                                  atoms_control=args.atoms_control, fast_nc_preset=fast_nc, fast_c_preset=fast_c,
+                                  precision=args.precision, before=args.before)
             schedules[phase]["preset"] = presets["E113_OTHER_EXPERIMENT"]
             schedules[phase]["kernel_mode"] = presets.get("FIELDSENSE_E113_KERNEL_MODE")
             if phase_layout is not None:
@@ -488,6 +498,7 @@ def main():
         identity = {
             "training_samples": TRAIN_COUNT, "validation_samples": VALIDATION_COUNT,
             "epochs_per_phase": 1, "manifest": manifest["fingerprint"],
+            "precision": args.precision, "before": bool(args.before),
             "balance": presets["E113_FIXED_BALANCE"], "schedules": schedules,
         }
         if args.pilot_steps is not None:
@@ -517,7 +528,8 @@ def main():
                   atoms_control=args.atoms_control, pilot_steps=args.pilot_steps,
                   pilot_source_first_step=source_first_step, resume=args.resume,
                   route_audit=args.route_audit.resolve() if args.route_audit is not None else None,
-                  pilot_include_tail=args.pilot_include_tail, trial_env=trial_env[phase])
+                  pilot_include_tail=args.pilot_include_tail, trial_env=trial_env[phase],
+                  precision=args.precision, before=args.before)
         if phase == "nc" and args.pilot_phase is None:
             parent = final_nc_parent(directory, expected, handoff)
             parent_path = output / "c-parent.json"

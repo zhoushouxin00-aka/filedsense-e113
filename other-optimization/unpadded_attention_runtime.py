@@ -13,12 +13,12 @@ from unpadded_csr_layout import UnpaddedCSRMetadata, matches_model_config
 
 
 def _strict_fp32() -> bool:
-    return (
-        not torch.is_autocast_enabled("cuda")
-        and not torch.backends.cuda.matmul.allow_tf32
-        and not torch.backends.cudnn.allow_tf32
-        and torch.get_float32_matmul_precision() == "highest"
-    )
+    if torch.is_autocast_enabled("cuda"):
+        return False
+    prec = torch.get_float32_matmul_precision()
+    if torch.backends.cuda.matmul.allow_tf32:
+        return prec in ("high", "highest")
+    return not torch.backends.cudnn.allow_tf32 and prec == "highest"
 
 
 def _eligible(model_cfg: dict, architecture: str) -> bool:

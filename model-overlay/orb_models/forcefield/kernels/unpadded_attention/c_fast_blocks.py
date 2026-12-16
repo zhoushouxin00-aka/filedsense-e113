@@ -39,12 +39,12 @@ _PLAN_VAR = "_e113_c_geo_group_plan"
 
 
 def _strict_fp32() -> bool:
-    return (
-        not torch.is_inference_mode_enabled()
-        and not torch.is_autocast_enabled("cuda")
-        and not torch.backends.cuda.matmul.allow_tf32
-        and torch.get_float32_matmul_precision() == "highest"
-    )
+    if torch.is_inference_mode_enabled() or torch.is_autocast_enabled("cuda"):
+        return False
+    prec = torch.get_float32_matmul_precision()
+    if torch.backends.cuda.matmul.allow_tf32:
+        return prec in ("high", "highest")
+    return prec == "highest"
 
 
 def _dense_aligned_fp32(t: torch.Tensor, device: torch.device) -> bool:
@@ -159,7 +159,7 @@ def run_c_geometry_block(
         plan.p_init_detached = None
 
     w_msg = first.weight.narrow(1, _WIDTH, _WIDTH)
-    p_msg = F.linear(messages, w_msg).contiguous()
+    p_msg = c_linear_weight_bias(messages, w_msg, None).contiguous()
     hidden = torch.ops.e113_unpadded_c.c_geo_add_silu_autograd(
         p_slice, p_msg, p_init_detached, block_idx
     )
@@ -304,9 +304,16 @@ def install_c_fast_blocks(*, report: bool = True, shape_sites: bool = False) -> 
         def scoped_compute_grad(*args, **kwargs):
             if kwargs.get("training", False) and torch.is_grad_enabled():
                 token = IN_FORCE_GRAD_B1.set(True)
+                has_rms = _ensure_exact_rms_lib()
+                torch.ops.e113_unpadded_c.set_in_force_grad_b1(True)
+                if has_rms:
+                    torch.ops.e113_c_rms_input_exact.set_in_force_grad_b1(True)
                 try:
                     return orig_compute_grad(*args, **kwargs)
                 finally:
+                    if has_rms:
+                        torch.ops.e113_c_rms_input_exact.set_in_force_grad_b1(False)
+                    torch.ops.e113_unpadded_c.set_in_force_grad_b1(False)
                     IN_FORCE_GRAD_B1.reset(token)
             return orig_compute_grad(*args, **kwargs)
 

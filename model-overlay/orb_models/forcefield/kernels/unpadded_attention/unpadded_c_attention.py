@@ -42,6 +42,20 @@ def _aligned_fp32_2d(t: torch.Tensor) -> bool:
     )
 
 
+def _aligned_fp32_weight_2d(t: torch.Tensor) -> bool:
+    return (
+        t.is_cuda
+        and t.dtype == torch.float32
+        and t.ndim == 2
+        and t.stride(1) == 1
+        and t.stride(0) >= t.size(1)
+        and (t.stride(0) & 3) == 0
+        and (t.size(0) & 3) == 0
+        and (t.size(1) & 3) == 0
+        and (t.data_ptr() & 15) == 0
+    )
+
+
 def _aligned_fp32_1d(t: torch.Tensor) -> bool:
     return (
         t.is_cuda
@@ -59,7 +73,7 @@ def c_linear_weight_bias(x: torch.Tensor, w: torch.Tensor, b: torch.Tensor | Non
         and x.dtype == torch.float32
         and x.ndim == 2
         and x.size(0) > 0
-        and _aligned_fp32_2d(w)
+        and _aligned_fp32_weight_2d(w)
         and (b is None or _aligned_fp32_1d(b))
     ):
         return torch.ops.e113_unpadded_c.c_linear_autograd(x, w, b)
@@ -185,8 +199,11 @@ def run_unpadded_c_local_attention(
         or nodes.shape != (csr_meta.n_nodes, 1024)
         or edges.shape != (csr_meta.n_edges, 256)
         or torch.is_autocast_enabled("cuda")
-        or torch.backends.cuda.matmul.allow_tf32
-        or torch.get_float32_matmul_precision() != "highest"
+        or (
+            torch.get_float32_matmul_precision() not in ("high", "highest")
+            if torch.backends.cuda.matmul.allow_tf32
+            else torch.get_float32_matmul_precision() != "highest"
+        )
         or not _no_hooks(local_attention)
         or not ensure_c_unpadded_loaded()
     ):

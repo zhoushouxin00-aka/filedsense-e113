@@ -90,10 +90,15 @@ class _GeometryInitPrecompute(torch.autograd.Function):
         w_init_stacked = torch.cat([w[:, :_WIDTH] for w in weights], dim=0).contiguous()
         b_stacked = torch.cat(biases, dim=0).contiguous()
         p_out = _get_static_stacked_buffer("p_init_all", initial.shape[0], initial.device, initial.dtype)
-        torch.addmm(b_stacked, initial, w_init_stacked.t(), out=p_out)
+        use_tf32 = bool(torch.backends.cuda.matmul.allow_tf32)
+        if use_tf32:
+            load_library().lt_fwd_out(initial, w_init_stacked, b_stacked, p_out)
+        else:
+            torch.addmm(b_stacked, initial, w_init_stacked.t(), out=p_out)
         state.p_init_all = p_out
         ctx.save_for_backward(initial, w_init_stacked)
         ctx.state = state
+        ctx.use_tf32 = use_tf32
         return initial.new_zeros((1,))
 
     @staticmethod
@@ -109,21 +114,29 @@ class _GeometryInitPrecompute(torch.autograd.Function):
         if dp_init_all is None or dw_full is None or not all(state.seen_blocks):
             raise RuntimeError("Incomplete grouped geometry backward execution")
 
+        ops = load_library()
         grad_initial = None
         if ctx.needs_input_grad[1]:
-            grad_initial = torch.mm(dp_init_all, w_init_stacked)
+            grad_initial = (
+                ops.lt_bwd_dx(dp_init_all, w_init_stacked)
+                if ctx.use_tf32
+                else torch.mm(dp_init_all, w_init_stacked)
+            )
 
-        # Compute all 15 left-half weight gradients [3840, E] @ [E, 256] -> [3840, 256] in one GEMM!
-        dw_init_all = torch.mm(dp_init_all.t(), initial)
+        if ctx.use_tf32:
+            dw_init_all = torch.empty(
+                (_STACKED, _WIDTH), device=initial.device, dtype=initial.dtype
+            )
+            ops.lt_bwd_dw_out(dp_init_all, initial, dw_init_all)
+        else:
+            dw_init_all = torch.mm(dp_init_all.t(), initial)
         dw_full[:, :, :_WIDTH].copy_(dw_init_all.view(_BLOCKS, _WIDTH, _WIDTH))
+        bias_grads = (None,) * _BLOCKS
 
-        # Clone each small [256, 512] slice (512 KiB) so the static dw_full buffer
-        # is never aliased by parameter .grad fields across steps.
         weight_grads = tuple(
             dw_full[i].clone() if ctx.needs_input_grad[2 + i] else None
             for i in range(_BLOCKS)
         )
-        bias_grads = (None,) * _BLOCKS
         return None, grad_initial, *weight_grads, *bias_grads
 
 
@@ -141,14 +154,19 @@ class _GeometryBlockFused(torch.autograd.Function):
         ctx.set_materialize_grads(False)
         ops = load_library()
         w_msg = weight[:, _WIDTH:]  # [256, 256] strided view (stride=(512, 1))
-        p_msg = torch.mm(messages, w_msg.t())
+        use_tf32 = bool(torch.backends.cuda.matmul.allow_tf32)
+        if use_tf32:
+            p_msg = torch.empty_like(messages)
+            ops.lt_fwd_out(messages, w_msg, None, p_msg)
+        else:
+            p_msg = torch.mm(messages, w_msg.t())
         hidden, preact = ops.add_silu_forward(state.p_init_all, block_idx, p_msg)
         if block_idx == _BLOCKS - 1:
-            # Free p_init_all right after the 15th forward block consumes it!
             state.p_init_all = None
         ctx.save_for_backward(messages, weight, preact)
         ctx.state = state
         ctx.block_idx = block_idx
+        ctx.use_tf32 = use_tf32
         return hidden
 
     @staticmethod
@@ -167,9 +185,15 @@ class _GeometryBlockFused(torch.autograd.Function):
         )
         grad_messages = None
         if ctx.needs_input_grad[1]:
-            grad_messages = torch.mm(dp_msg, weight[:, _WIDTH:])
-        # Right half of dW_k: [256, E] @ [E, 256] written directly into dw_full[block_idx, :, 256:]
-        torch.mm(dp_msg.t(), messages, out=state.dw_full[block_idx, :, _WIDTH:])
+            grad_messages = (
+                ops.lt_bwd_dx(dp_msg, weight[:, _WIDTH:])
+                if ctx.use_tf32
+                else torch.mm(dp_msg, weight[:, _WIDTH:])
+            )
+        if ctx.use_tf32:
+            ops.lt_bwd_dw_out(dp_msg, messages, state.dw_full[block_idx, :, _WIDTH:])
+        else:
+            torch.mm(dp_msg.t(), messages, out=state.dw_full[block_idx, :, _WIDTH:])
         state.seen_blocks[block_idx] = True
         grad_anchor = preact.new_zeros((1,))
         grad_bias = dbias if ctx.needs_input_grad[3] else None
@@ -203,8 +227,11 @@ def prepare_geometry_group(processor, initial: torch.Tensor) -> GeometryGroupPla
         or initial.shape[0] < 1
         or not initial.requires_grad
         or not _dense_aligned_fp32(initial, initial.device)
-        or torch.backends.cuda.matmul.allow_tf32
-        or torch.get_float32_matmul_precision() != "highest"
+        or (
+            torch.get_float32_matmul_precision() not in ("high", "highest")
+            if torch.backends.cuda.matmul.allow_tf32
+            else torch.get_float32_matmul_precision() != "highest"
+        )
         or processor.recipe != "pet"
         or processor.sequence != "SFR-DFR"
         or processor.attention_kernel != "sdpa"

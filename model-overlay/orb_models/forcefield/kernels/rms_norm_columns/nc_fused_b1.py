@@ -113,10 +113,19 @@ def fast_linear(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None
         and weight.shape[0] % 4 == 0
         and weight.shape[1] == x.shape[1]
         and bias.shape == (weight.shape[0],)
-        and not torch.backends.cuda.matmul.allow_tf32
-        and torch.get_float32_matmul_precision() == "highest"
+        and (
+            torch.get_float32_matmul_precision() in ("high", "highest")
+            if torch.backends.cuda.matmul.allow_tf32
+            else torch.get_float32_matmul_precision() == "highest"
+        )
         and all(_dense_aligned_fp32(t, x.device) for t in (x, weight, bias))
     ):
+        if (
+            torch.backends.cuda.matmul.allow_tf32
+            and weight.shape[1] % 4 == 0
+            and hasattr(torch.ops.e113_unpadded_nc, "nc_linear_tf32_autograd")
+        ):
+            return torch.ops.e113_unpadded_nc.nc_linear_tf32_autograd(x, weight, bias)
         return _FastBiasLinearFunction.apply(x, weight, bias)
     return F.linear(x, weight, bias)
 

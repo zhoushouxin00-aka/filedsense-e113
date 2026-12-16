@@ -87,6 +87,7 @@ NC = (
         "e113_geometry_group", CAPTURES / "nc-geometry-group-sm120.so",
         (KERNELS / "geometry_group" / "geometry_group.cu",),
         EXACT_FLAGS,
+        ldflags=("-lcublasLt",),
     ),
     Extension(
         "e113_fused_adamw_ema", CAPTURES / "nc-fused-adamw-ema-sm120.so",
@@ -102,6 +103,7 @@ NC = (
         "e113_unpadded_nc", CAPTURES / "nc-unpadded-attention-sm120.so",
         (KERNELS / "unpadded_attention" / "unpadded_nc_attention.cu",),
         CUDA_FLAGS,
+        ldflags=("-lcublasLt",),
     ),
 )
 C = (
@@ -166,6 +168,7 @@ C = (
         CAPTURES / "c-unpadded-attention-sm120.so",
         (KERNELS / "unpadded_attention" / "unpadded_c_attention.cu",),
         CUDA_FLAGS,
+        ldflags=("-lcublasLt",),
     ),
 )
 

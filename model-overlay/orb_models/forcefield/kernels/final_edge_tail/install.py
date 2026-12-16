@@ -114,8 +114,11 @@ def _plain_fp32_pair(nodes, edges):
     return (type(nodes) is torch.Tensor and type(edges) is torch.Tensor
             and nodes.dtype == torch.float32 and edges.dtype == torch.float32 and nodes.device == edges.device
             and device in {"cpu", "cuda"} and not torch.is_autocast_enabled(device)
-            and (device != "cuda" or (not torch.backends.cuda.matmul.allow_tf32
-                                      and torch.get_float32_matmul_precision() == "highest")))
+            and (device != "cuda" or (
+                torch.get_float32_matmul_precision() in ("high", "highest")
+                if torch.backends.cuda.matmul.allow_tf32
+                else torch.get_float32_matmul_precision() == "highest"
+            )))
 
 
 def center_eligible(attention, nodes, edges):

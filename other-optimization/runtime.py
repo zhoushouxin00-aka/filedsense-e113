@@ -238,6 +238,16 @@ def install(trainer_module):
 
             edge_override = c_ffn_edge_residual_override
             node_override = c_ffn_node_residual_override
+        if unpadded_nc and is_direct_arch:
+            from orb_models.forcefield.kernels.unpadded_attention.unpadded_nc_attention import (
+                ensure_nc_unpadded_loaded,
+                make_nc_ffn_edge_override,
+                nc_ffn_node_tf32_override,
+            )
+
+            ensure_nc_unpadded_loaded()
+            edge_override = make_nc_ffn_edge_override(edge_override)
+            node_override = nc_ffn_node_tf32_override
         parallel_pointwise(streams=compute_lanes, edge_override=edge_override, node_override=node_override)
     if experiment == "layout-norm-metric-parallel-heads":
         from parallel_conservative_heads import install as parallel_heads

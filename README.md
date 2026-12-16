@@ -8,7 +8,18 @@
 | `baseline-before-kernels` | T16/T17 分批、绑核、通信与运行时优化 | `./run-baseline.sh` |
 | `stable-kernels` | T16/T17 上复验过的 NC R131、C R123/R132 算子组合 | `./run-kernels.sh` |
 
-## 全量 OMat24 无 Padding CSR 计算与一脉相承负载均衡配方（`--unpadded`：NC `492.6 ms/step` · C `599.3 ms/step`）
+## 全量 OMat24 无 Padding CSR + SM120 TF32 Tensor-Core 端到端配方（`--unpadded --precision tf32`：NC `306.4 ms/step` · C `386.8 ms/step`）
+
+在无 Padding CSR（`74ac389` / `133608f`）之上，新增 SM120 Blackwell 原生 `mma.sync.aligned.m16n8k8.f32.tf32.tf32.f32` Tensor-Core 自定义算子栈（覆盖 NC 整层 `F + B1` 与 C 保守力二阶导 `F + B1 + B2`、48 KB 静态共享内存 `2 CTAs/SM` Key-Owner `B2` 核与 `cuBLASLt` TF32 分组几何投影），同时保留在线 FP32 Softmax 最大值重缩放归约与严格 IEEE FP32 `RMSNorm` / SiLU 门控 / 边力归约（向后 100% 兼容默认 `--precision fp32`）：
+
+| 阶段 | 对照版本（均开启 `allow_tf32=True` 或参考 FP32） | 稳态 `p50` (`ms/step`) | 全局吞吐 (`structures/s`) | Canonical TF32 MFU（规格 `1,032T` / 实测 GEMM 峰 `984.8T`） | 峰值 `reserved` 显存 (`GiB`) | 等长长训 Loss 对齐与数值稳定性 |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| **NC** (`128×1×8`) | `Before Kernel (TF32)` (`04ffe2f`, `--before --precision tf32`) | `596.65`（同机 200 步 `599.74`） | `1,716` | `18.16%` / `19.03%` | `57.18` | 前 `24,490` 步正常，第 `24,495` 步原生填充 TF32 爆发 `0.0321` 尖峰并退化至 `~0.0024` 平台 |
+| **NC** (`128×1×8`) | **`After Kernel (SM120 TF32 CSR)`** (`--unpadded --precision tf32`) | **`306.37`**（`p10–p90`: `292.1–323.1`） | **`3,342`** | **`35.36%` / `37.05%`** | **`46.60`**（**`-10.58 GiB`**） | **完整 `1 → 50,000` 步零尖峰、`0` 回退**；较 `Before TF32` 加速 **`1.948×–1.957×`**（较 `Before FP32` **`2.610×`**、较 `Original` **`3.122×`**）；与 `Before TF32` 失稳前 `1..24,490` 均值差 **`+0.465%`**（`1..200` `-0.007%`），与严格 FP32 `Before` 全程 `1..50,000` 均值差 **`+0.048%`** |
+| **C** (`32×2×8`) | `Before Kernel (TF32)` (`04ffe2f`, `--mode before --precision tf32`) | `859.35`（同机 200 步 `870.98`） | `596` | `12.51%` / `13.11%` | `45.57` | 健康 NC-50k EMA 起跑 `1 → 30,000` 步平均 Loss `0.00104902`（原始串联受 NC 退化影响停留在 `0.0168`） |
+| **C** (`32×2×8`) | **`After Kernel (SM120 TF32 CSR)`** (`--mode unpadded --precision tf32`) | **`386.80`**（`p10–p90`: `360.2–414.8`） | **`1,324`** | **`27.79%` / `29.13%`** | **`29.46`**（**`-16.11 GiB`**） | **自身 NC-50k EMA 串联完整 `1 → 30,000` 步零尖峰、`0` 回退**；较 `Before TF32` 加速 **`2.222×–2.252×`**（较 `Before FP32` **`2.777×`**、较 `Original` **`4.143×`**）；与健康父权重 `Before TF32` 全程 `1..30,000` 均值差仅 **`-0.0070%`**（`1..200` `-0.0025%`、`1..15k` `+0.085%`、`15k..30k` `-0.104%`） |
+
+## 全量 OMat24 无 Padding CSR 计算与一脉相承负载均衡配方（`--unpadded` 严格 FP32：NC `492.6 ms/step` · C `599.3 ms/step`）
 
 在 `--stable-1p5x` 分桶配方之上，将 16 层 PET Transformer 的 `bucket32` 填充张量（`[B_j, W_j, 256]`）重构为**完全无 Padding 的紧凑 CSR 计算流**（`[N, 1024]` / `[N, 256]` 节点 token + `[E, 256]` 有向边 token + `int32` CSR 邻域索引，`24` 个 SM120 原生扩展库），并设计了 **`NC → C` 一脉相承（`UnpaddedCPlanner(UnpaddedNCPlanner)`）的无 Padding 负载均衡器**：
 

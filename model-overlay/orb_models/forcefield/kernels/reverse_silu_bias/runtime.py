@@ -126,8 +126,10 @@ class _Route:
             return self._miss("input", mlp, value)
         if value.shape[1] != _WIDTH or not 1024 <= value.shape[0] <= 524288:
             return self._miss("shape", mlp, value)
-        if (torch.is_autocast_enabled("cuda") or torch.get_float32_matmul_precision() != "highest"
-                or torch.backends.cuda.matmul.allow_tf32):
+        if (torch.is_autocast_enabled("cuda") or (
+                torch.get_float32_matmul_precision() not in ("high", "highest")
+                if torch.backends.cuda.matmul.allow_tf32
+                else torch.get_float32_matmul_precision() != "highest")):
             return self._miss("precision", mlp, value)
         if (torch.compiler.is_compiling() or torch.autograd.forward_ad._current_level >= 0
                 or torch._C._are_functorch_transforms_active() or torch._C._len_torch_function_stack()
@@ -153,6 +155,15 @@ class _Route:
             return self._miss("parameters", mlp, value)
         if any(_unsafe_tensor(item) or not _dense_owned_fp32(item, value.device) for item in (value, *parameters)):
             return self._miss("storage", mlp, value)
+
+        if (
+            torch.backends.cuda.matmul.allow_tf32
+            and hasattr(torch.ops.e113_unpadded_nc, "nc_reverse_mlp_tf32_autograd")
+        ):
+            self.forward_counts["f_accepted"] += 1
+            return torch.ops.e113_unpadded_nc.nc_reverse_mlp_tf32_autograd(
+                value, first.weight, first.bias, final.weight, final.bias
+            )
 
         hidden = self.operators.linear_silu(value, first.weight, first.bias, True)
         self.forward_counts["f_accepted"] += 1

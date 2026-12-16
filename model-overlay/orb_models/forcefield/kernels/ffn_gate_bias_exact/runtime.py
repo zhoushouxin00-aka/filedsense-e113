@@ -91,8 +91,12 @@ def make(feed_forward_type, library, *, report=False):
                 or type(value) is not torch.Tensor or not value.is_cuda or value.ndim != 2
                 or not 1024 <= value.shape[0] <= 524288 or value.shape[1] != 256
                 or not torch.is_grad_enabled() or torch.is_inference_mode_enabled()
-                or torch.is_autocast_enabled("cuda") or torch.backends.cuda.matmul.allow_tf32
-                or torch.get_float32_matmul_precision() != "highest"
+                or torch.is_autocast_enabled("cuda")
+                or (
+                    torch.get_float32_matmul_precision() not in ("high", "highest")
+                    if torch.backends.cuda.matmul.allow_tf32
+                    else torch.get_float32_matmul_precision() != "highest"
+                )
                 or torch.compiler.is_compiling() or torch.autograd.forward_ad._current_level >= 0
                 or torch._C._are_functorch_transforms_active() or torch._C._len_torch_function_stack()
                 or is_in_torch_dispatch_mode() or torch.autograd.graph._allow_mutation_on_saved_tensors_enabled

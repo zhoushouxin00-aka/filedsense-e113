@@ -14,6 +14,7 @@ import torch
 TRIAL = "E113_BUCKET_COLD_DISPATCH_TRIAL"
 NATIVE_TRAINER_SHA256 = "85f24ef440380808d2896f1dfc1470b69fc3a7e4613ffc14c5e9fbd7172ab7b6"
 AMP_CONTRACT = "strict-fp32-v1"
+TF32_CONTRACT = "cuda-tf32-v1"
 ALLOWED_PRESETS = {
     "nc": {
         "typed-norm-parallel-buckets",
@@ -106,16 +107,31 @@ def precision_ready(trainer, phase):
     rank_state = ready.get("rank_verification", {})
     model_gate = ready.get("initial_model_tensor_gate", {})
     seen = {str(state.get("rank")) for state in rank_state.get("states", ())}
+    state = precision_state()
+    contract = ready.get("contract")
+    strict_ok = (
+        contract == AMP_CONTRACT
+        and ready.get("strict_fp32") is True
+        and not _strict_fp32_errors(state)
+    )
+    tf32_ok = (
+        contract == TF32_CONTRACT
+        and ready.get("strict_fp32") is False
+        and state.get("default_dtype") == "torch.float32"
+        and state.get("float32_matmul_precision") == "high"
+        and state.get("cuda_matmul_allow_tf32") is True
+        and state.get("cudnn_allow_tf32") is True
+        and state.get("cuda_autocast_enabled") is False
+    )
     if (distributed.device.type != "cuda" or not distributed.enabled or distributed.world_size != 8
             or trainer.runtime.amp_dtype != "none" or trainer.scaler.is_enabled()
             or trainer.runtime.compile_model or trainer.runtime.gradient_accumulation_steps != ACCUMULATION[phase]
-            or ready.get("contract") != AMP_CONTRACT or ready.get("strict_fp32") is not True
+            or not (strict_ok or tf32_ok)
             or rank_state.get("world_size") != 8 or rank_state.get("status") != "passed" or seen != ranks
             or model_gate.get("status") != "passed" or model_gate.get("world_size") != 8
             or set(model_gate.get("floating_elements_by_rank", {})) != ranks
-            or any(count < 1 for count in model_gate.get("floating_elements_by_rank", {}).values())
-            or _strict_fp32_errors(precision_state())):
-        raise RuntimeError("Cold bucket dispatch requires native rank and initial-model strict FP32 evidence")
+            or any(count < 1 for count in model_gate.get("floating_elements_by_rank", {}).values())):
+        raise RuntimeError("Cold bucket dispatch requires native rank and initial-model FP32/TF32 evidence")
 
 
 def exact_batch_site(frame, native_path, trainer, value, label, index):

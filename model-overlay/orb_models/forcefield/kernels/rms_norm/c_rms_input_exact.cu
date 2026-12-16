@@ -5,11 +5,18 @@
 #include <torch/csrc/autograd/custom_function.h>
 #include <torch/library.h>
 
+#include <atomic>
 #include <cstdint>
 #include <limits>
 #include <tuple>
 
 namespace {
+
+std::atomic<bool> g_c_rms_in_force_grad_b1{false};
+
+void set_in_force_grad_b1(bool active) {
+  g_c_rms_in_force_grad_b1.store(active, std::memory_order_relaxed);
+}
 
 constexpr int kWarp = 32;
 constexpr int kVec = 4;
@@ -758,7 +765,7 @@ class CRmsInputFwdNode : public torch::autograd::Function<CRmsInputFwdNode> {
       if (nx) {
         gx = CRmsInputB1Node::apply(x, weight, up_c, inv_rms);
       }
-      if (nw) {
+      if (nw && !g_c_rms_in_force_grad_b1.load(std::memory_order_relaxed)) {
         const int64_t width = x.size(-1);
         gw = (up_c.reshape({-1, width}) * (x.reshape({-1, width}) * inv_rms.reshape({-1, 1}))).sum(0);
       }
@@ -838,7 +845,7 @@ class CRmsInputSkipFwdNode : public torch::autograd::Function<CRmsInputSkipFwdNo
           gx = CRmsInputB1Node::apply(x, weight, up_c, inv_rms);
         }
       }
-      if (nw) {
+      if (nw && !g_c_rms_in_force_grad_b1.load(std::memory_order_relaxed)) {
         const int64_t width = x.size(-1);
         gw = (up_c.reshape({-1, width}) * (x.reshape({-1, width}) * inv_rms.reshape({-1, 1}))).sum(0);
       }
@@ -882,6 +889,7 @@ TORCH_LIBRARY(e113_c_rms_input_exact, m) {
   m.def("terminal_vjp(Tensor x, Tensor weight, Tensor inv_rms, Tensor upstream, bool has_upstream, Tensor inv_rms_grad, bool needs_x, bool needs_weight) -> (Tensor, Tensor)");
   m.def("rms_input_autograd(Tensor x, Tensor weight, float eps) -> Tensor");
   m.def("rms_input_skip_autograd(Tensor x, Tensor weight, float eps) -> (Tensor, Tensor)");
+  m.def("set_in_force_grad_b1(bool active) -> ()");
 }
 
 TORCH_LIBRARY_IMPL(e113_c_rms_input_exact, CUDA, m) {
@@ -893,4 +901,5 @@ TORCH_LIBRARY_IMPL(e113_c_rms_input_exact, CUDA, m) {
 TORCH_LIBRARY_IMPL(e113_c_rms_input_exact, CompositeImplicitAutograd, m) {
   m.impl("rms_input_autograd", TORCH_FN(rms_input_autograd_cuda));
   m.impl("rms_input_skip_autograd", TORCH_FN(rms_input_skip_autograd_cuda));
+  m.impl("set_in_force_grad_b1", TORCH_FN(set_in_force_grad_b1));
 }

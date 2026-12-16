@@ -16,7 +16,15 @@
 #include <tuple>
 #include <vector>
 
+#include "unpadded_c_attn_tf32.cuh"
+
 namespace {
+
+std::atomic<bool> g_c_unpadded_in_force_grad_b1{false};
+
+void set_in_force_grad_b1(bool active) {
+  g_c_unpadded_in_force_grad_b1.store(active, std::memory_order_relaxed);
+}
 
 constexpr float kDivisor = 5.656854248046875f;  // float(sqrt(32.0))
 constexpr unsigned kFullMask = 0xffffffffu;
@@ -4019,6 +4027,47 @@ std::tuple<at::Tensor, at::Tensor> c_attn_fwd(
   const int64_t count_w32 = n_nodes - n_gt32;
   const auto stream = at::cuda::getCurrentCUDAStream(dev);
 
+  if (e113_lt::tf32_enabled()) {
+    if (n_gt128 > 0) {
+      const unsigned q_blocks = static_cast<unsigned>((max_len_gt64 + 63) / 64);
+      e113_c_tf32::c_attn_fwd_tf32_stream_kernel<<<dim3(q_blocks, static_cast<unsigned>(n_gt128 * 8)), 128, 0, stream>>>(
+          qkv.const_data_ptr<float>(), log_cutoff.const_data_ptr<float>(),
+          row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+          center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+          out.mutable_data_ptr<float>(), P.mutable_data_ptr<float>(), static_cast<int>(n_nodes));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w128 > 0) {
+      e113_c_tf32::c_attn_fwd_tf32_small_kernel<4><<<static_cast<unsigned>(count_w128 * 8), 128, 0, stream>>>(
+          qkv.const_data_ptr<float>(), log_cutoff.const_data_ptr<float>(),
+          row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+          center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+          out.mutable_data_ptr<float>(), P.mutable_data_ptr<float>(),
+          static_cast<int>(n_nodes), static_cast<int>(n_gt128));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w64 > 0) {
+      e113_c_tf32::c_attn_fwd_tf32_small_kernel<2><<<static_cast<unsigned>(count_w64 * 8), 128, 0, stream>>>(
+          qkv.const_data_ptr<float>(), log_cutoff.const_data_ptr<float>(),
+          row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+          center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+          out.mutable_data_ptr<float>(), P.mutable_data_ptr<float>(),
+          static_cast<int>(n_nodes), static_cast<int>(n_gt64));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w32 > 0) {
+      const int total_bh = static_cast<int>(count_w32 * 8);
+      e113_c_tf32::c_attn_fwd_tf32_w32_warp_kernel<<<static_cast<unsigned>((total_bh + 3) / 4), dim3(32, 4), 0, stream>>>(
+          qkv.const_data_ptr<float>(), log_cutoff.const_data_ptr<float>(),
+          row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+          center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+          out.mutable_data_ptr<float>(), P.mutable_data_ptr<float>(),
+          static_cast<int>(n_nodes), static_cast<int>(n_gt32), total_bh);
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    return {out, P};
+  }
+
   if (n_gt128 > 0) {
     const unsigned q_blocks = static_cast<unsigned>((max_len_gt64 + 15) / 16);
     c_attn_fwd_streaming_kernel<<<dim3(q_blocks, static_cast<unsigned>(n_gt128 * 8)), 128, 0, stream>>>(
@@ -4089,6 +4138,102 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> c_attn_b1(
   const int64_t count_w128 = n_gt64 - n_gt128;
   const int64_t count_w64 = n_gt32 - n_gt64;
   const int64_t count_w32 = n_nodes - n_gt32;
+
+  if (e113_lt::tf32_enabled()) {
+    if (n_gt128 > 0) {
+      const unsigned q_blocks = static_cast<unsigned>((max_len + 63) / 64);
+      const unsigned k_blocks = static_cast<unsigned>((max_len + 31) / 32);
+      if (save_for_b2) {
+        e113_c_tf32::c_attn_b1_tf32_stream_pass1_kernel<true><<<dim3(q_blocks, static_cast<unsigned>(n_gt128 * 8)), 128, 0, stream>>>(
+            grad_out.const_data_ptr<float>(), qkv.const_data_ptr<float>(), P.const_data_ptr<float>(),
+            row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+            center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+            dqkv.mutable_data_ptr<float>(), dP.mutable_data_ptr<float>(), dL.mutable_data_ptr<float>(),
+            static_cast<int>(n_nodes), 0);
+      } else {
+        e113_c_tf32::c_attn_b1_tf32_stream_pass1_kernel<false><<<dim3(q_blocks, static_cast<unsigned>(n_gt128 * 8)), 128, 0, stream>>>(
+            grad_out.const_data_ptr<float>(), qkv.const_data_ptr<float>(), P.const_data_ptr<float>(),
+            row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+            center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+            dqkv.mutable_data_ptr<float>(), nullptr, dL.mutable_data_ptr<float>(),
+            static_cast<int>(n_nodes), 0);
+      }
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+      e113_c_tf32::c_attn_b1_tf32_stream_pass2_kernel<<<dim3(k_blocks, static_cast<unsigned>(n_gt128 * 8)), 64, 0, stream>>>(
+          grad_out.const_data_ptr<float>(), qkv.const_data_ptr<float>(), P.const_data_ptr<float>(),
+          dL.const_data_ptr<float>(), row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+          center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+          dqkv.mutable_data_ptr<float>(), d_bias8.mutable_data_ptr<float>(),
+          static_cast<int>(n_nodes), 0);
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w128 > 0) {
+      if (save_for_b2) {
+        e113_c_tf32::c_attn_b1_tf32_keyowner_kernel<4, true><<<static_cast<unsigned>(count_w128 * 8), 256, 0, stream>>>(
+            grad_out.const_data_ptr<float>(), qkv.const_data_ptr<float>(), P.const_data_ptr<float>(),
+            row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+            center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+            dqkv.mutable_data_ptr<float>(), d_bias8.mutable_data_ptr<float>(),
+            dP.mutable_data_ptr<float>(), dL.mutable_data_ptr<float>(),
+            static_cast<int>(n_nodes), static_cast<int>(n_gt128));
+      } else {
+        e113_c_tf32::c_attn_b1_tf32_keyowner_kernel<4, false><<<static_cast<unsigned>(count_w128 * 8), 256, 0, stream>>>(
+            grad_out.const_data_ptr<float>(), qkv.const_data_ptr<float>(), P.const_data_ptr<float>(),
+            row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+            center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+            dqkv.mutable_data_ptr<float>(), d_bias8.mutable_data_ptr<float>(),
+            nullptr, nullptr,
+            static_cast<int>(n_nodes), static_cast<int>(n_gt128));
+      }
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w64 > 0) {
+      if (save_for_b2) {
+        e113_c_tf32::c_attn_b1_tf32_keyowner_kernel<2, true><<<static_cast<unsigned>(count_w64 * 8), 128, 0, stream>>>(
+            grad_out.const_data_ptr<float>(), qkv.const_data_ptr<float>(), P.const_data_ptr<float>(),
+            row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+            center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+            dqkv.mutable_data_ptr<float>(), d_bias8.mutable_data_ptr<float>(),
+            dP.mutable_data_ptr<float>(), dL.mutable_data_ptr<float>(),
+            static_cast<int>(n_nodes), static_cast<int>(n_gt64));
+      } else {
+        e113_c_tf32::c_attn_b1_tf32_keyowner_kernel<2, false><<<static_cast<unsigned>(count_w64 * 8), 128, 0, stream>>>(
+            grad_out.const_data_ptr<float>(), qkv.const_data_ptr<float>(), P.const_data_ptr<float>(),
+            row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+            center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+            dqkv.mutable_data_ptr<float>(), d_bias8.mutable_data_ptr<float>(),
+            nullptr, nullptr,
+            static_cast<int>(n_nodes), static_cast<int>(n_gt64));
+      }
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w32 > 0) {
+      if (save_for_b2) {
+        e113_c_tf32::c_attn_b1_tf32_keyowner_kernel<1, true><<<static_cast<unsigned>(count_w32 * 8), 64, 0, stream>>>(
+            grad_out.const_data_ptr<float>(), qkv.const_data_ptr<float>(), P.const_data_ptr<float>(),
+            row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+            center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+            dqkv.mutable_data_ptr<float>(), d_bias8.mutable_data_ptr<float>(),
+            dP.mutable_data_ptr<float>(), dL.mutable_data_ptr<float>(),
+            static_cast<int>(n_nodes), static_cast<int>(n_gt32));
+      } else {
+        e113_c_tf32::c_attn_b1_tf32_keyowner_kernel<1, false><<<static_cast<unsigned>(count_w32 * 8), 64, 0, stream>>>(
+            grad_out.const_data_ptr<float>(), qkv.const_data_ptr<float>(), P.const_data_ptr<float>(),
+            row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+            center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+            dqkv.mutable_data_ptr<float>(), d_bias8.mutable_data_ptr<float>(),
+            nullptr, nullptr,
+            static_cast<int>(n_nodes), static_cast<int>(n_gt32));
+      }
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (n_edges > 0) {
+      sum_heads8_kernel<<<static_cast<unsigned>((n_edges + 255) / 256), 256, 0, stream>>>(
+          d_bias8.const_data_ptr<float>(), d_bias.mutable_data_ptr<float>(), static_cast<int>(n_edges));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    return {dqkv, d_bias, dP, save_for_b2 ? dL : at::Tensor()};
+  }
 
   if (n_gt128 > 0) {
     const unsigned q_blocks = static_cast<unsigned>((max_len + 15) / 16);
@@ -4226,6 +4371,79 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> c_attn_b2(
   const int64_t count_w64 = n_gt32 - n_gt64;
   const int64_t count_w32 = n_nodes - n_gt32;
 
+  if (e113_lt::tf32_enabled()) {
+    if (n_gt128 > 0) {
+      auto JA_buf = at::empty({quad_total * 8}, qkv.options());
+      auto Zv_buf = at::empty({quad_total * 8}, qkv.options());
+      const unsigned q_blocks = static_cast<unsigned>((max_len + 63) / 64);
+      const unsigned k_blocks = static_cast<unsigned>((max_len + 31) / 32);
+      e113_c_tf32::c_attn_b2_tf32_stream_stage1_kernel<<<dim3(q_blocks, static_cast<unsigned>(n_gt128 * 8)), 128, 0, stream>>>(
+          qkv.const_data_ptr<float>(), grad_out.const_data_ptr<float>(),
+          P.const_data_ptr<float>(), dP.const_data_ptr<float>(), dL.const_data_ptr<float>(),
+          u_qkv.const_data_ptr<float>(), ub_p, has_ub,
+          row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+          center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+          grad_qkv.mutable_data_ptr<float>(), grad_g.mutable_data_ptr<float>(),
+          JA_buf.mutable_data_ptr<float>(), Zv_buf.mutable_data_ptr<float>(),
+          static_cast<int>(n_nodes), 0);
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+      e113_c_tf32::c_attn_b2_tf32_stream_stage2_kernel<<<dim3(k_blocks, static_cast<unsigned>(n_gt128 * 8)), 64, 0, stream>>>(
+          qkv.const_data_ptr<float>(), u_qkv.const_data_ptr<float>(), grad_out.const_data_ptr<float>(),
+          dL.const_data_ptr<float>(), JA_buf.const_data_ptr<float>(), Zv_buf.const_data_ptr<float>(),
+          row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+          center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+          grad_qkv.mutable_data_ptr<float>(), grad_bias8.mutable_data_ptr<float>(),
+          static_cast<int>(n_nodes), 0);
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w128 > 0) {
+      e113_c_tf32::ensure_b2_tf32_dyn_smem(dev);
+      e113_c_tf32::c_attn_b2_tf32_keyowner_dyn_kernel<4><<<
+          static_cast<unsigned>(count_w128 * 8), 256,
+          sizeof(e113_c_tf32::CB2KeyOwnerSmem<4>), stream>>>(
+          qkv.const_data_ptr<float>(), grad_out.const_data_ptr<float>(),
+          P.const_data_ptr<float>(), dP.const_data_ptr<float>(), dL.const_data_ptr<float>(),
+          u_qkv.const_data_ptr<float>(), ub_p, has_ub,
+          row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+          center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+          grad_qkv.mutable_data_ptr<float>(), grad_g.mutable_data_ptr<float>(),
+          grad_bias8.mutable_data_ptr<float>(),
+          static_cast<int>(n_nodes), static_cast<int>(n_gt128));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w64 > 0) {
+      e113_c_tf32::c_attn_b2_tf32_keyowner_static_kernel<2><<<
+          static_cast<unsigned>(count_w64 * 8), 128, 0, stream>>>(
+          qkv.const_data_ptr<float>(), grad_out.const_data_ptr<float>(),
+          P.const_data_ptr<float>(), dP.const_data_ptr<float>(), dL.const_data_ptr<float>(),
+          u_qkv.const_data_ptr<float>(), ub_p, has_ub,
+          row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+          center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+          grad_qkv.mutable_data_ptr<float>(), grad_g.mutable_data_ptr<float>(),
+          grad_bias8.mutable_data_ptr<float>(),
+          static_cast<int>(n_nodes), static_cast<int>(n_gt64));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w32 > 0) {
+      e113_c_tf32::c_attn_b2_tf32_keyowner_static_kernel<1><<<static_cast<unsigned>(count_w32 * 8), 64, 0, stream>>>(
+          qkv.const_data_ptr<float>(), grad_out.const_data_ptr<float>(),
+          P.const_data_ptr<float>(), dP.const_data_ptr<float>(), dL.const_data_ptr<float>(),
+          u_qkv.const_data_ptr<float>(), ub_p, has_ub,
+          row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+          center_order.const_data_ptr<int32_t>(), quad_ptr.const_data_ptr<int32_t>(),
+          grad_qkv.mutable_data_ptr<float>(), grad_g.mutable_data_ptr<float>(),
+          grad_bias8.mutable_data_ptr<float>(),
+          static_cast<int>(n_nodes), static_cast<int>(n_gt32));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (n_edges > 0) {
+      sum_heads8_kernel<<<static_cast<unsigned>((n_edges + 255) / 256), 256, 0, stream>>>(
+          grad_bias8.const_data_ptr<float>(), grad_bias.mutable_data_ptr<float>(), static_cast<int>(n_edges));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    return {grad_qkv, grad_bias, grad_g};
+  }
+
   if (n_gt128 > 0) {
     auto JA_buf = at::empty({quad_total * 8}, qkv.options());
     auto Zv_buf = at::empty({quad_total * 8}, qkv.options());
@@ -4313,10 +4531,17 @@ std::tuple<at::Tensor, at::Tensor> c_attn_1q_fwd(
   auto P_1q = at::empty({total_tokens, 8}, q_nodes.options());
   if (n_nodes == 0) return {out_nodes, P_1q};
   const auto stream = at::cuda::getCurrentCUDAStream(q_nodes.get_device());
-  c_attn_1q_fwd_kernel<<<static_cast<unsigned>((n_nodes * 8 + 3) / 4), dim3(32, 4), 0, stream>>>(
-      q_nodes.const_data_ptr<float>(), kv_all.const_data_ptr<float>(), log_cutoff.const_data_ptr<float>(),
-      row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(), center_order.const_data_ptr<int32_t>(),
-      out_nodes.mutable_data_ptr<float>(), P_1q.mutable_data_ptr<float>(), static_cast<int>(n_nodes));
+  if (e113_lt::tf32_enabled()) {
+    e113_c_tf32::c_attn_1q_fwd_tf32_kernel<<<static_cast<unsigned>((n_nodes * 8 + 3) / 4), dim3(32, 4), 0, stream>>>(
+        q_nodes.const_data_ptr<float>(), kv_all.const_data_ptr<float>(), log_cutoff.const_data_ptr<float>(),
+        row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(), center_order.const_data_ptr<int32_t>(),
+        out_nodes.mutable_data_ptr<float>(), P_1q.mutable_data_ptr<float>(), static_cast<int>(n_nodes));
+  } else {
+    c_attn_1q_fwd_kernel<<<static_cast<unsigned>((n_nodes * 8 + 3) / 4), dim3(32, 4), 0, stream>>>(
+        q_nodes.const_data_ptr<float>(), kv_all.const_data_ptr<float>(), log_cutoff.const_data_ptr<float>(),
+        row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(), center_order.const_data_ptr<int32_t>(),
+        out_nodes.mutable_data_ptr<float>(), P_1q.mutable_data_ptr<float>(), static_cast<int>(n_nodes));
+  }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   return {out_nodes, P_1q};
 }
@@ -4343,7 +4568,23 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor, at::Tensor> c_attn_1q
   auto d_bias8 = at::zeros({n_edges, 8}, q_nodes.options());
   const auto stream = at::cuda::getCurrentCUDAStream(q_nodes.get_device());
   const unsigned blocks = static_cast<unsigned>((n_nodes * 8 + 3) / 4);
-  if (save_for_b2) {
+  if (e113_lt::tf32_enabled()) {
+    if (save_for_b2) {
+      e113_c_tf32::c_attn_1q_b1_tf32_kernel<true><<<blocks, dim3(32, 4), 0, stream>>>(
+          grad_out.const_data_ptr<float>(), q_nodes.const_data_ptr<float>(), kv_all.const_data_ptr<float>(),
+          P_1q.const_data_ptr<float>(), row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+          center_order.const_data_ptr<int32_t>(), dq_nodes.mutable_data_ptr<float>(), dkv_all.mutable_data_ptr<float>(),
+          d_bias8.mutable_data_ptr<float>(), dP_1q.mutable_data_ptr<float>(), dL_1q.mutable_data_ptr<float>(),
+          static_cast<int>(n_nodes));
+    } else {
+      e113_c_tf32::c_attn_1q_b1_tf32_kernel<false><<<blocks, dim3(32, 4), 0, stream>>>(
+          grad_out.const_data_ptr<float>(), q_nodes.const_data_ptr<float>(), kv_all.const_data_ptr<float>(),
+          P_1q.const_data_ptr<float>(), row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
+          center_order.const_data_ptr<int32_t>(), dq_nodes.mutable_data_ptr<float>(), dkv_all.mutable_data_ptr<float>(),
+          d_bias8.mutable_data_ptr<float>(), nullptr, dL_1q.mutable_data_ptr<float>(),
+          static_cast<int>(n_nodes));
+    }
+  } else if (save_for_b2) {
     c_attn_1q_b1_kernel<true><<<blocks, dim3(32, 4), 0, stream>>>(
         grad_out.const_data_ptr<float>(), q_nodes.const_data_ptr<float>(), kv_all.const_data_ptr<float>(),
         P_1q.const_data_ptr<float>(), row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(),
@@ -4395,14 +4636,25 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor, at::Tensor> c_attn_1q_b2(
   auto tmp_A = at::empty_like(P_1q);
   auto tmp_R = at::empty_like(P_1q);
   const auto stream = at::cuda::getCurrentCUDAStream(q_nodes.get_device());
-  c_attn_1q_b2_kernel<<<static_cast<unsigned>((n_nodes * 8 + 3) / 4), dim3(32, 4), 0, stream>>>(
-      q_nodes.const_data_ptr<float>(), kv_all.const_data_ptr<float>(), grad_out.const_data_ptr<float>(),
-      P_1q.const_data_ptr<float>(), dP_1q.const_data_ptr<float>(), dL_1q.const_data_ptr<float>(),
-      uq_nodes.const_data_ptr<float>(), ukv_all.const_data_ptr<float>(), ub_p, has_ub,
-      row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(), center_order.const_data_ptr<int32_t>(),
-      grad_q.mutable_data_ptr<float>(), grad_kv.mutable_data_ptr<float>(), grad_g.mutable_data_ptr<float>(),
-      grad_bias8.mutable_data_ptr<float>(), tmp_A.mutable_data_ptr<float>(), tmp_R.mutable_data_ptr<float>(),
-      static_cast<int>(n_nodes));
+  if (e113_lt::tf32_enabled()) {
+    e113_c_tf32::c_attn_1q_b2_tf32_kernel<<<static_cast<unsigned>((n_nodes * 8 + 3) / 4), dim3(32, 4), 0, stream>>>(
+        q_nodes.const_data_ptr<float>(), kv_all.const_data_ptr<float>(), grad_out.const_data_ptr<float>(),
+        P_1q.const_data_ptr<float>(), dP_1q.const_data_ptr<float>(), dL_1q.const_data_ptr<float>(),
+        uq_nodes.const_data_ptr<float>(), ukv_all.const_data_ptr<float>(), ub_p, has_ub,
+        row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(), center_order.const_data_ptr<int32_t>(),
+        grad_q.mutable_data_ptr<float>(), grad_kv.mutable_data_ptr<float>(), grad_g.mutable_data_ptr<float>(),
+        grad_bias8.mutable_data_ptr<float>(), tmp_A.mutable_data_ptr<float>(), tmp_R.mutable_data_ptr<float>(),
+        static_cast<int>(n_nodes));
+  } else {
+    c_attn_1q_b2_kernel<<<static_cast<unsigned>((n_nodes * 8 + 3) / 4), dim3(32, 4), 0, stream>>>(
+        q_nodes.const_data_ptr<float>(), kv_all.const_data_ptr<float>(), grad_out.const_data_ptr<float>(),
+        P_1q.const_data_ptr<float>(), dP_1q.const_data_ptr<float>(), dL_1q.const_data_ptr<float>(),
+        uq_nodes.const_data_ptr<float>(), ukv_all.const_data_ptr<float>(), ub_p, has_ub,
+        row_ptr.const_data_ptr<int32_t>(), csr_edges.const_data_ptr<int32_t>(), center_order.const_data_ptr<int32_t>(),
+        grad_q.mutable_data_ptr<float>(), grad_kv.mutable_data_ptr<float>(), grad_g.mutable_data_ptr<float>(),
+        grad_bias8.mutable_data_ptr<float>(), tmp_A.mutable_data_ptr<float>(), tmp_R.mutable_data_ptr<float>(),
+        static_cast<int>(n_nodes));
+  }
   C10_CUDA_KERNEL_LAUNCH_CHECK();
   if (n_edges > 0) {
     sum_heads8_kernel<<<static_cast<unsigned>((n_edges + 255) / 256), 256, 0, stream>>>(
@@ -4550,9 +4802,11 @@ class CRMSJoinFwdNode : public torch::autograd::Function<CRMSJoinFwdNode> {
     const auto& edges = s[1];
     const auto& weight = s[2];
     const auto& inv_rms = s[3];
+    const bool in_b1 = at::GradMode::is_enabled() &&
+                       g_c_unpadded_in_force_grad_b1.load(std::memory_order_relaxed);
     const bool nn = ctx->needs_input_grad(0);
     const bool ne = ctx->needs_input_grad(1);
-    const bool nw = ctx->needs_input_grad(2);
+    const bool nw = !in_b1 && ctx->needs_input_grad(2);
 
     if (!grad_x_norm.defined()) {
       at::Tensor dn = (nn && b2_nodes.defined()) ? b2_nodes : at::Tensor();
@@ -4623,7 +4877,7 @@ class CLinearB1Node : public torch::autograd::Function<CLinearB1Node> {
       const at::Tensor& dy_c,
       const at::Tensor& w) {
     ctx->set_materialize_grads(false);
-    auto dx = at::mm(dy_c, w);
+    auto dx = e113_lt::lt_linear_bwd_dx(dy_c, w);
     ctx->save_for_backward({dy_c, w});
     return dx;
   }
@@ -4633,8 +4887,10 @@ class CLinearB1Node : public torch::autograd::Function<CLinearB1Node> {
     if (!u_x.defined()) return variable_list(2);
     const auto s = ctx->get_saved_variables();
     auto ux_c = u_x.contiguous();
-    at::Tensor d_dy = ctx->needs_input_grad(0) ? at::mm(ux_c, s[1].t()) : at::Tensor();
-    at::Tensor d_w = ctx->needs_input_grad(1) ? at::mm(s[0].t(), ux_c) : at::Tensor();
+    at::Tensor d_dy = ctx->needs_input_grad(0) ? e113_lt::lt_linear_fwd(ux_c, s[1]) : at::Tensor();
+    at::Tensor d_w = ctx->needs_input_grad(1)
+        ? std::get<0>(e113_lt::lt_linear_bwd_dw_db(s[0], ux_c, true, false, c_col_sum_fp32))
+        : at::Tensor();
     return {d_dy, d_w};
   }
 };
@@ -4649,7 +4905,8 @@ class CLinearFwdNode : public torch::autograd::Function<CLinearFwdNode> {
     ctx->set_materialize_grads(false);
     auto x_c = x.contiguous();
     const bool has_b = b_opt.has_value() && b_opt->defined();
-    auto y = has_b ? at::addmm(*b_opt, x_c, w.t()) : at::mm(x_c, w.t());
+    auto y = e113_lt::lt_linear_fwd(
+        x_c, w, has_b ? c10::optional<at::Tensor>(*b_opt) : c10::nullopt);
     ctx->save_for_backward({x_c, w});
     ctx->saved_data["has_b"] = has_b;
     return y;
@@ -4663,15 +4920,18 @@ class CLinearFwdNode : public torch::autograd::Function<CLinearFwdNode> {
     const auto& w = s[1];
     auto dy_c = dy.contiguous();
     const bool has_b = ctx->saved_data["has_b"].toBool();
+    const bool in_b1 = at::GradMode::is_enabled() &&
+                       g_c_unpadded_in_force_grad_b1.load(std::memory_order_relaxed);
     const bool need_x = ctx->needs_input_grad(0);
-    const bool need_w = ctx->needs_input_grad(1);
-    const bool need_b = has_b && ctx->needs_input_grad(2);
+    const bool need_w = !in_b1 && ctx->needs_input_grad(1);
+    const bool need_b = !in_b1 && has_b && ctx->needs_input_grad(2);
 
     if (!at::GradMode::is_enabled()) {
+      auto [dw, db] = e113_lt::lt_linear_bwd_dw_db(dy_c, x_c, need_w, need_b, c_col_sum_fp32);
       return {
-          need_x ? at::mm(dy_c, w) : at::Tensor(),
-          need_w ? at::mm(dy_c.t(), x_c) : at::Tensor(),
-          need_b ? c_col_sum_fp32(dy_c) : at::Tensor()};
+          need_x ? e113_lt::lt_linear_bwd_dx(dy_c, w) : at::Tensor(),
+          dw,
+          db};
     }
 
     at::Tensor dx = need_x ? CLinearB1Node::apply(dy_c, w) : at::Tensor();
@@ -4696,7 +4956,7 @@ class CLinearSkipB1Node : public torch::autograd::Function<CLinearSkipB1Node> {
       const at::Tensor& w,
       const at::Tensor& d_skip_c) {
     ctx->set_materialize_grads(false);
-    auto dx = at::addmm(d_skip_c, dy_c, w);
+    auto dx = e113_lt::lt_linear_bwd_dx(dy_c, w, d_skip_c);
     ctx->save_for_backward({dy_c, w});
     return dx;
   }
@@ -4706,8 +4966,10 @@ class CLinearSkipB1Node : public torch::autograd::Function<CLinearSkipB1Node> {
     if (!u_x.defined()) return variable_list(3);
     const auto s = ctx->get_saved_variables();
     auto ux_c = u_x.contiguous();
-    at::Tensor d_dy = ctx->needs_input_grad(0) ? at::mm(ux_c, s[1].t()) : at::Tensor();
-    at::Tensor d_w = ctx->needs_input_grad(1) ? at::mm(s[0].t(), ux_c) : at::Tensor();
+    at::Tensor d_dy = ctx->needs_input_grad(0) ? e113_lt::lt_linear_fwd(ux_c, s[1]) : at::Tensor();
+    at::Tensor d_w = ctx->needs_input_grad(1)
+        ? std::get<0>(e113_lt::lt_linear_bwd_dw_db(s[0], ux_c, true, false, c_col_sum_fp32))
+        : at::Tensor();
     at::Tensor d_ds = ctx->needs_input_grad(2) ? ux_c : at::Tensor();
     return {d_dy, d_w, d_ds};
   }
@@ -4722,7 +4984,7 @@ class CLinearSkipFwdNode : public torch::autograd::Function<CLinearSkipFwdNode> 
       const at::Tensor& b) {
     ctx->set_materialize_grads(false);
     auto x_c = x.contiguous();
-    auto y = at::addmm(b, x_c, w.t());
+    auto y = e113_lt::lt_linear_fwd(x_c, w, b);
     auto x_skip = x.view_as(x);
     ctx->save_for_backward({x_c, w});
     return {y, x_skip};
@@ -4735,9 +4997,11 @@ class CLinearSkipFwdNode : public torch::autograd::Function<CLinearSkipFwdNode> 
     const auto s = ctx->get_saved_variables();
     const auto& x_c = s[0];
     const auto& w = s[1];
+    const bool in_b1 = at::GradMode::is_enabled() &&
+                       g_c_unpadded_in_force_grad_b1.load(std::memory_order_relaxed);
     const bool need_x = ctx->needs_input_grad(0);
-    const bool need_w = ctx->needs_input_grad(1);
-    const bool need_b = ctx->needs_input_grad(2);
+    const bool need_w = !in_b1 && ctx->needs_input_grad(1);
+    const bool need_b = !in_b1 && ctx->needs_input_grad(2);
 
     if (!dy.defined()) {
       return {need_x ? d_skip : at::Tensor(), at::Tensor(), at::Tensor()};
@@ -4747,12 +5011,12 @@ class CLinearSkipFwdNode : public torch::autograd::Function<CLinearSkipFwdNode> 
     if (!at::GradMode::is_enabled()) {
       at::Tensor dx;
       if (need_x) {
-        dx = d_skip.defined() ? at::addmm(d_skip.contiguous(), dy_c, w) : at::mm(dy_c, w);
+        dx = d_skip.defined()
+            ? e113_lt::lt_linear_bwd_dx(dy_c, w, d_skip.contiguous())
+            : e113_lt::lt_linear_bwd_dx(dy_c, w);
       }
-      return {
-          dx,
-          need_w ? at::mm(dy_c.t(), x_c) : at::Tensor(),
-          need_b ? c_col_sum_fp32(dy_c) : at::Tensor()};
+      auto [dw, db] = e113_lt::lt_linear_bwd_dw_db(dy_c, x_c, need_w, need_b, c_col_sum_fp32);
+      return {dx, dw, db};
     }
 
     at::Tensor dx;
@@ -4782,7 +5046,7 @@ class CLinearBiasResidualB1Node : public torch::autograd::Function<CLinearBiasRe
       const at::Tensor& dy_c,
       const at::Tensor& w) {
     ctx->set_materialize_grads(false);
-    auto dx = at::mm(dy_c, w);
+    auto dx = e113_lt::lt_linear_bwd_dx(dy_c, w);
     auto d_skip = dy_c.view_as(dy_c);
     ctx->save_for_backward({dy_c, w});
     return {dx, d_skip};
@@ -4801,14 +5065,16 @@ class CLinearBiasResidualB1Node : public torch::autograd::Function<CLinearBiasRe
     at::Tensor d_dy;
     if (ctx->needs_input_grad(0)) {
       if (ux_c.defined() && u_skip.defined()) {
-        d_dy = at::addmm(u_skip.contiguous(), ux_c, w.t());
+        d_dy = e113_lt::lt_linear_fwd(ux_c, w, c10::nullopt, u_skip.contiguous());
       } else if (ux_c.defined()) {
-        d_dy = at::mm(ux_c, w.t());
+        d_dy = e113_lt::lt_linear_fwd(ux_c, w);
       } else {
         d_dy = u_skip;
       }
     }
-    at::Tensor d_w = (ctx->needs_input_grad(1) && ux_c.defined()) ? at::mm(dy_c.t(), ux_c) : at::Tensor();
+    at::Tensor d_w = (ctx->needs_input_grad(1) && ux_c.defined())
+        ? std::get<0>(e113_lt::lt_linear_bwd_dw_db(dy_c, ux_c, true, false, c_col_sum_fp32))
+        : at::Tensor();
     return {d_dy, d_w};
   }
 };
@@ -4825,8 +5091,13 @@ class CLinearBiasResidualFwdNode : public torch::autograd::Function<CLinearBiasR
     auto x_c = x.contiguous();
     auto skip_c = skip.contiguous();
     if (!aligned16(skip_c)) skip_c = skip_c.clone();
-    auto raw = at::mm(x_c, w.t());
-    auto y = c_bias_residual_inplace(raw, b, skip_c);
+    at::Tensor y;
+    if (e113_lt::tf32_enabled()) {
+      y = e113_lt::lt_linear_fwd(x_c, w, b, skip_c);
+    } else {
+      auto raw = at::mm(x_c, w.t());
+      y = c_bias_residual_inplace(raw, b, skip_c);
+    }
     ctx->save_for_backward({x_c, w});
     return y;
   }
@@ -4838,16 +5109,19 @@ class CLinearBiasResidualFwdNode : public torch::autograd::Function<CLinearBiasR
     const auto& x_c = s[0];
     const auto& w = s[1];
     auto dy_c = dy.contiguous();
+    const bool in_b1 = at::GradMode::is_enabled() &&
+                       g_c_unpadded_in_force_grad_b1.load(std::memory_order_relaxed);
     const bool need_x = ctx->needs_input_grad(0);
-    const bool need_w = ctx->needs_input_grad(1);
-    const bool need_b = ctx->needs_input_grad(2);
+    const bool need_w = !in_b1 && ctx->needs_input_grad(1);
+    const bool need_b = !in_b1 && ctx->needs_input_grad(2);
     const bool need_s = ctx->needs_input_grad(3);
 
     if (!at::GradMode::is_enabled()) {
+      auto [dw, db] = e113_lt::lt_linear_bwd_dw_db(dy_c, x_c, need_w, need_b, c_col_sum_fp32);
       return {
-          need_x ? at::mm(dy_c, w) : at::Tensor(),
-          need_w ? at::mm(dy_c.t(), x_c) : at::Tensor(),
-          need_b ? c_col_sum_fp32(dy_c) : at::Tensor(),
+          need_x ? e113_lt::lt_linear_bwd_dx(dy_c, w) : at::Tensor(),
+          dw,
+          db,
           need_s ? dy_c : at::Tensor()};
     }
 
@@ -4880,7 +5154,7 @@ class CLinearSplitEdgeResidualB1Node : public torch::autograd::Function<CLinearS
       const at::Tensor& w_out) {
     ctx->set_materialize_grads(false);
     auto d_out = c_join_rows_w256(d_nd_c, d_e_c);
-    auto d_context = at::mm(d_out, w_out);
+    auto d_context = e113_lt::lt_linear_bwd_dx(d_out, w_out);
     auto d_edges = d_e_c.view_as(d_e_c);
     ctx->save_for_backward({d_out, w_out});
     ctx->saved_data["n_nodes"] = d_nd_c.size(0);
@@ -4907,14 +5181,16 @@ class CLinearSplitEdgeResidualB1Node : public torch::autograd::Function<CLinearS
       auto uc_c = u_context.contiguous();
       at::Tensor d_d_nd, d_d_e;
       if (n0 || n1) {
-        auto g_dout = at::mm(uc_c, w_out.t());
+        auto g_dout = e113_lt::lt_linear_fwd(uc_c, w_out);
         if (u_edges.defined() && n1) {
           g_dout.narrow(0, n_nodes, n_edges).add_(u_edges);
         }
         if (n0) d_d_nd = g_dout.narrow(0, 0, n_nodes);
         if (n1) d_d_e = g_dout.narrow(0, n_nodes, n_edges);
       }
-      at::Tensor d_w = n2 ? at::mm(d_out.t(), uc_c) : at::Tensor();
+      at::Tensor d_w = n2
+          ? std::get<0>(e113_lt::lt_linear_bwd_dw_db(d_out, uc_c, true, false, c_col_sum_fp32))
+          : at::Tensor();
       return {d_d_nd, d_d_e, d_w};
     }
     return {at::Tensor(), n1 ? u_edges : at::Tensor(), at::Tensor()};
@@ -4934,7 +5210,7 @@ class CLinearSplitEdgeResidualFwdNode : public torch::autograd::Function<CLinear
     auto context_c = context.contiguous();
     auto edges_c = edges.contiguous();
     if (!aligned16(edges_c)) edges_c = edges_c.clone();
-    auto raw_out = at::mm(context_c, w_out.t());
+    auto raw_out = e113_lt::lt_linear_fwd(context_c, w_out);
     auto [nd, edges_next] = c_bias_split_edge_residual_w256(raw_out, b_out, edges_c, n_nodes);
     ctx->save_for_backward({context_c, w_out});
     ctx->saved_data["n_nodes"] = n_nodes;
@@ -4959,17 +5235,20 @@ class CLinearSplitEdgeResidualFwdNode : public torch::autograd::Function<CLinear
     if (!aligned16(d_nd_c)) d_nd_c = d_nd_c.clone();
     if (!aligned16(d_e_c)) d_e_c = d_e_c.clone();
 
+    const bool in_b1 = at::GradMode::is_enabled() &&
+                       g_c_unpadded_in_force_grad_b1.load(std::memory_order_relaxed);
     const bool need_c = ctx->needs_input_grad(0);
-    const bool need_w = ctx->needs_input_grad(1);
-    const bool need_b = ctx->needs_input_grad(2);
+    const bool need_w = !in_b1 && ctx->needs_input_grad(1);
+    const bool need_b = !in_b1 && ctx->needs_input_grad(2);
     const bool need_e = ctx->needs_input_grad(3);
 
     if (!at::GradMode::is_enabled()) {
       auto d_out = c_join_rows_w256(d_nd_c, d_e_c);
+      auto [dw, db] = e113_lt::lt_linear_bwd_dw_db(d_out, context_c, need_w, need_b, c_col_sum_fp32);
       return {
-          need_c ? at::mm(d_out, w_out) : at::Tensor(),
-          need_w ? at::mm(d_out.t(), context_c) : at::Tensor(),
-          need_b ? c_col_sum_fp32(d_out) : at::Tensor(),
+          need_c ? e113_lt::lt_linear_bwd_dx(d_out, w_out) : at::Tensor(),
+          dw,
+          db,
           need_e ? d_e_c : at::Tensor(),
           at::Tensor()};
     }
@@ -5573,6 +5852,7 @@ TORCH_LIBRARY(e113_unpadded_c, m) {
   m.def("c_split15_autograd(Tensor p_init_all) -> Tensor[]");
   m.def("c_geo_add_silu_autograd(Tensor p_slice, Tensor p_msg, Tensor p_init_detached, int block_idx) -> Tensor");
   m.def("c_reverse_prepare_autograd(Tensor edges, Tensor baseline, Tensor cutoff, Tensor reverse, Tensor valid) -> (Tensor, Tensor)");
+  m.def("set_in_force_grad_b1(bool active) -> ()");
 }
 
 TORCH_LIBRARY_IMPL(e113_unpadded_c, CUDA, m) {
@@ -5605,4 +5885,5 @@ TORCH_LIBRARY_IMPL(e113_unpadded_c, CompositeImplicitAutograd, m) {
   m.impl("c_split15_autograd", TORCH_FN(c_split15_autograd));
   m.impl("c_geo_add_silu_autograd", TORCH_FN(c_geo_add_silu_autograd));
   m.impl("c_reverse_prepare_autograd", TORCH_FN(c_reverse_prepare_autograd));
+  m.impl("set_in_force_grad_b1", TORCH_FN(set_in_force_grad_b1));
 }

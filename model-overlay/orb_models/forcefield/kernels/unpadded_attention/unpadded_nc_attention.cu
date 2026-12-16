@@ -14,6 +14,8 @@
 #include <tuple>
 #include <vector>
 
+#include "unpadded_nc_attn_tf32.cuh"
+
 namespace {
 
 constexpr float kDivisor = 5.656854248046875f;  // float(sqrt(32.0))
@@ -2089,6 +2091,32 @@ std::tuple<at::Tensor, at::Tensor> attn_fwd(
   const int64_t count_w64 = n_gt32 - n_gt64;
   const int64_t count_w32 = n_nodes - n_gt32;
 
+  if (e113_lt::tf32_enabled()) {
+    if (n_gt128 > 0) {
+      const unsigned q_blocks = static_cast<unsigned>((max_len_gt64 + 63) / 64);
+      e113_nc_tf32::nc_attn_fwd_tf32_stream_kernel<<<dim3(q_blocks, static_cast<unsigned>(n_gt128 * 8)), 128, 0, stream>>>(
+          qkv_p, lc_p, rp_p, ce_p, co_p, out_p, st_p, static_cast<int>(n_nodes), 0);
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w128 > 0) {
+      e113_nc_tf32::nc_attn_fwd_tf32_small_kernel<4><<<static_cast<unsigned>(count_w128 * 8), 128, 0, stream>>>(
+          qkv_p, lc_p, rp_p, ce_p, co_p, out_p, st_p, static_cast<int>(n_nodes), static_cast<int>(n_gt128));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w64 > 0) {
+      e113_nc_tf32::nc_attn_fwd_tf32_small_kernel<2><<<static_cast<unsigned>(count_w64 * 8), 128, 0, stream>>>(
+          qkv_p, lc_p, rp_p, ce_p, co_p, out_p, st_p, static_cast<int>(n_nodes), static_cast<int>(n_gt64));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w32 > 0) {
+      const unsigned total_bh = static_cast<unsigned>(count_w32 * 8);
+      e113_nc_tf32::nc_attn_fwd_tf32_w32_warp_kernel<<<(total_bh + 3) / 4, dim3(32, 4), 0, stream>>>(
+          qkv_p, lc_p, rp_p, ce_p, co_p, out_p, st_p, static_cast<int>(n_nodes), static_cast<int>(n_gt32), static_cast<int>(total_bh));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    return {out, stats};
+  }
+
   if (n_gt128 > 0) {
     const unsigned q_blocks = static_cast<unsigned>((max_len_gt64 + 15) / 16);
     nc_attn_fwd_streaming_kernel<<<dim3(q_blocks, static_cast<unsigned>(n_gt128 * 8)), 128, 0, stream>>>(
@@ -2147,6 +2175,41 @@ at::Tensor attn_b1(
   const int64_t count_w64 = n_gt32 - n_gt64;
   const int64_t count_w32 = n_nodes - n_gt32;
 
+  if (e113_lt::tf32_enabled()) {
+    if (n_gt128 > 0) {
+      auto rdot_gt128 = at::empty({n_gt128 * max_len * 8}, qkv.options());
+      const unsigned q_blocks = static_cast<unsigned>((max_len + 63) / 64);
+      const unsigned k_blocks = static_cast<unsigned>((max_len + 31) / 32);
+      e113_nc_tf32::nc_attn_b1_tf32_stream_pass1_kernel<<<dim3(q_blocks, static_cast<unsigned>(n_gt128 * 8)), 128, 0, stream>>>(
+          go_p, qkv_p, lc_p, st_p, rp_p, ce_p, co_p, dqkv_p,
+          rdot_gt128.mutable_data_ptr<float>(), static_cast<int>(n_nodes), 0, static_cast<int>(max_len));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+      e113_nc_tf32::nc_attn_b1_tf32_stream_pass2_kernel<<<dim3(k_blocks, static_cast<unsigned>(n_gt128 * 8)), 64, 0, stream>>>(
+          go_p, qkv_p, lc_p, st_p, rdot_gt128.const_data_ptr<float>(), rp_p, ce_p, co_p, dqkv_p,
+          static_cast<int>(n_nodes), 0, static_cast<int>(max_len));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w128 > 0) {
+      e113_nc_tf32::nc_attn_b1_tf32_keyowner_kernel<4><<<static_cast<unsigned>(count_w128 * 8), 256, 0, stream>>>(
+          go_p, qkv_p, lc_p, st_p, rp_p, ce_p, co_p, dqkv_p,
+          static_cast<int>(n_nodes), static_cast<int>(n_gt128));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w64 > 0) {
+      e113_nc_tf32::nc_attn_b1_tf32_keyowner_kernel<2><<<static_cast<unsigned>(count_w64 * 8), 128, 0, stream>>>(
+          go_p, qkv_p, lc_p, st_p, rp_p, ce_p, co_p, dqkv_p,
+          static_cast<int>(n_nodes), static_cast<int>(n_gt64));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    if (count_w32 > 0) {
+      e113_nc_tf32::nc_attn_b1_tf32_keyowner_kernel<1><<<static_cast<unsigned>(count_w32 * 8), 64, 0, stream>>>(
+          go_p, qkv_p, lc_p, st_p, rp_p, ce_p, co_p, dqkv_p,
+          static_cast<int>(n_nodes), static_cast<int>(n_gt32));
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    return dqkv;
+  }
+
   if (n_gt128 > 0) {
     auto rdot_gt128 = at::empty({n_gt128 * max_len * 8}, qkv.options());
     const unsigned q_blocks = static_cast<unsigned>((max_len + 15) / 16);
@@ -2201,6 +2264,20 @@ std::tuple<at::Tensor, at::Tensor> attn_1q_fwd(
 
   const auto stream = at::cuda::getCurrentCUDAStream(q_nodes.get_device());
   const unsigned blocks = static_cast<unsigned>((n_nodes * 8 + 3) / 4);
+  if (e113_lt::tf32_enabled()) {
+    e113_nc_tf32::nc_attn_1q_fwd_tf32_kernel<<<blocks, dim3(32, 4), 0, stream>>>(
+        q_nodes.const_data_ptr<float>(),
+        kv_all.const_data_ptr<float>(),
+        log_cutoff.const_data_ptr<float>(),
+        row_ptr.const_data_ptr<int32_t>(),
+        csr_edges.const_data_ptr<int32_t>(),
+        center_order.const_data_ptr<int32_t>(),
+        out_nodes.mutable_data_ptr<float>(),
+        reinterpret_cast<float2*>(stats_1q.mutable_data_ptr<float>()),
+        static_cast<int>(n_nodes));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return {out_nodes, stats_1q};
+  }
   nc_attn_1q_fwd_kernel<<<blocks, dim3(32, 4), 0, stream>>>(
       q_nodes.const_data_ptr<float>(),
       kv_all.const_data_ptr<float>(),
@@ -2234,6 +2311,22 @@ std::tuple<at::Tensor, at::Tensor> attn_1q_b1(
 
   const auto stream = at::cuda::getCurrentCUDAStream(q_nodes.get_device());
   const unsigned blocks = static_cast<unsigned>((n_nodes * 8 + 3) / 4);
+  if (e113_lt::tf32_enabled()) {
+    e113_nc_tf32::nc_attn_1q_b1_tf32_kernel<<<blocks, dim3(32, 4), 0, stream>>>(
+        grad_out.const_data_ptr<float>(),
+        q_nodes.const_data_ptr<float>(),
+        kv_all.const_data_ptr<float>(),
+        log_cutoff.const_data_ptr<float>(),
+        reinterpret_cast<const float2*>(stats_1q.const_data_ptr<float>()),
+        row_ptr.const_data_ptr<int32_t>(),
+        csr_edges.const_data_ptr<int32_t>(),
+        center_order.const_data_ptr<int32_t>(),
+        dq_nodes.mutable_data_ptr<float>(),
+        dkv_all.mutable_data_ptr<float>(),
+        static_cast<int>(n_nodes));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    return {dq_nodes, dkv_all};
+  }
   nc_attn_1q_b1_kernel<<<blocks, dim3(32, 4), 0, stream>>>(
       grad_out.const_data_ptr<float>(),
       q_nodes.const_data_ptr<float>(),
@@ -2284,17 +2377,22 @@ class NCLocalAttentionFullNode : public torch::autograd::Function<NCLocalAttenti
     ctx->set_materialize_grads(false);
     const int64_t n_nodes = nodes.size(0);
 
-    auto nodes_256 = at::addmm(b_con, nodes, w_con.t());
+    auto nodes_256 = e113_lt::lt_linear_fwd(nodes, w_con, b_con);
     auto [x_norm, inv_rms] = rms_join_fwd(nodes_256, edges, w_norm, eps);
-    auto qkv = at::addmm(b_qkv, x_norm, w_qkv.t());
+    auto qkv = e113_lt::lt_linear_fwd(x_norm, w_qkv, b_qkv);
     auto [context, stats] = attn_fwd(
         qkv, log_cutoff, row_ptr, csr_edges, center_order,
         n_nodes, n_gt128, n_gt64, n_gt32, max_len_gt64);
-    auto raw_out = at::mm(context, w_out.t());
+    auto raw_out = e113_lt::lt_linear_fwd(context, w_out);
     auto [nd, edges_next] = bias_split_edge_residual_w256(raw_out, b_out, edges, n_nodes);
     raw_out = at::Tensor();
-    auto raw_exp = at::mm(nd, w_exp.t());
-    auto nodes_next = bias_residual_inplace(raw_exp, b_exp, nodes);
+    at::Tensor nodes_next;
+    if (e113_lt::tf32_enabled()) {
+      nodes_next = e113_lt::lt_linear_fwd(nd, w_exp, b_exp, nodes);
+    } else {
+      auto raw_exp = at::mm(nd, w_exp.t());
+      nodes_next = bias_residual_inplace(raw_exp, b_exp, nodes);
+    }
 
     ctx->save_for_backward({
         nodes, edges, nodes_256, x_norm, inv_rms, qkv, stats, context, nd,
@@ -2342,27 +2440,29 @@ class NCLocalAttentionFullNode : public torch::autograd::Function<NCLocalAttenti
     auto dn = d_nodes_in.defined() ? d_nodes_in.contiguous() : at::zeros_like(nodes);
     auto de = d_edges_in.defined() ? d_edges_in.contiguous() : at::zeros_like(edges);
 
-    auto d_nd = at::mm(dn, w_exp);
-    auto dw_exp = ctx->needs_input_grad(9) ? at::mm(dn.t(), nd) : at::Tensor();
-    auto db_exp = ctx->needs_input_grad(10) ? col_sum_fp32(dn) : at::Tensor();
+    auto d_nd = e113_lt::lt_linear_bwd_dx(dn, w_exp);
+    auto [dw_exp, db_exp] = e113_lt::lt_linear_bwd_dw_db(
+        dn, nd, ctx->needs_input_grad(9), ctx->needs_input_grad(10), col_sum_fp32);
 
     auto d_out = join_rows_w256(d_nd, de);
-    auto d_context = at::mm(d_out, w_out);
-    auto dw_out = ctx->needs_input_grad(7) ? at::mm(d_out.t(), context) : at::Tensor();
-    auto db_out = ctx->needs_input_grad(8) ? col_sum_fp32(d_out) : at::Tensor();
+    auto d_context = e113_lt::lt_linear_bwd_dx(d_out, w_out);
+    auto [dw_out, db_out] = e113_lt::lt_linear_bwd_dw_db(
+        d_out, context, ctx->needs_input_grad(7), ctx->needs_input_grad(8), col_sum_fp32);
 
     auto dqkv = attn_b1(
         d_context, qkv, log_cutoff, stats, row_ptr, csr_edges, center_order,
         n_nodes, n_gt128, n_gt64, n_gt32, max_len);
-    auto d_x_norm = at::mm(dqkv, w_qkv);
-    auto dw_qkv = ctx->needs_input_grad(5) ? at::mm(dqkv.t(), x_norm) : at::Tensor();
-    auto db_qkv = ctx->needs_input_grad(6) ? col_sum_fp32(dqkv) : at::Tensor();
+    auto d_x_norm = e113_lt::lt_linear_bwd_dx(dqkv, w_qkv);
+    auto [dw_qkv, db_qkv] = e113_lt::lt_linear_bwd_dw_db(
+        dqkv, x_norm, ctx->needs_input_grad(5), ctx->needs_input_grad(6), col_sum_fp32);
 
     auto [d_nodes_256, d_edges_total, dw_norm] = rms_split_bwd(
         d_x_norm, nodes_256, edges, w_norm, inv_rms, de);
-    auto d_nodes_total = ctx->needs_input_grad(0) ? at::addmm(dn, d_nodes_256, w_con) : at::Tensor();
-    auto dw_con = ctx->needs_input_grad(2) ? at::mm(d_nodes_256.t(), nodes) : at::Tensor();
-    auto db_con = ctx->needs_input_grad(3) ? col_sum_fp32(d_nodes_256) : at::Tensor();
+    auto d_nodes_total = ctx->needs_input_grad(0)
+        ? e113_lt::lt_linear_bwd_dx(d_nodes_256, w_con, dn)
+        : at::Tensor();
+    auto [dw_con, db_con] = e113_lt::lt_linear_bwd_dw_db(
+        d_nodes_256, nodes, ctx->needs_input_grad(2), ctx->needs_input_grad(3), col_sum_fp32);
 
     variable_list out(21);
     out[0] = d_nodes_total;
@@ -2403,17 +2503,22 @@ class NCLocalAttention1QNode : public torch::autograd::Function<NCLocalAttention
     ctx->set_materialize_grads(false);
     const int64_t n_nodes = nodes.size(0);
 
-    auto nodes_256 = at::addmm(b_con, nodes, w_con.t());
+    auto nodes_256 = e113_lt::lt_linear_fwd(nodes, w_con, b_con);
     auto [x_norm, inv_rms] = rms_join_fwd(nodes_256, edges, w_norm, eps);
-    auto q_nodes = at::addmm(
-        b_qkv.narrow(0, 0, 256), x_norm.narrow(0, 0, n_nodes), w_qkv.narrow(0, 0, 256).t());
-    auto kv_all = at::addmm(
-        b_qkv.narrow(0, 256, 512), x_norm, w_qkv.narrow(0, 256, 512).t());
+    auto q_nodes = e113_lt::lt_linear_fwd(
+        x_norm.narrow(0, 0, n_nodes), w_qkv.narrow(0, 0, 256), b_qkv.narrow(0, 0, 256));
+    auto kv_all = e113_lt::lt_linear_fwd(
+        x_norm, w_qkv.narrow(0, 256, 512), b_qkv.narrow(0, 256, 512));
     auto [context_nodes, stats_1q] = attn_1q_fwd(
         q_nodes, kv_all, log_cutoff, row_ptr, csr_edges, center_order);
-    auto nd = at::addmm(b_out, context_nodes, w_out.t());
-    auto raw_exp = at::mm(nd, w_exp.t());
-    auto nodes_next = bias_residual_inplace(raw_exp, b_exp, nodes);
+    auto nd = e113_lt::lt_linear_fwd(context_nodes, w_out, b_out);
+    at::Tensor nodes_next;
+    if (e113_lt::tf32_enabled()) {
+      nodes_next = e113_lt::lt_linear_fwd(nd, w_exp, b_exp, nodes);
+    } else {
+      auto raw_exp = at::mm(nd, w_exp.t());
+      nodes_next = bias_residual_inplace(raw_exp, b_exp, nodes);
+    }
 
     ctx->save_for_backward({
         nodes, edges, nodes_256, x_norm, inv_rms, q_nodes, kv_all, stats_1q,
@@ -2451,37 +2556,55 @@ class NCLocalAttention1QNode : public torch::autograd::Function<NCLocalAttention
     const int64_t n_nodes = ctx->saved_data["n_nodes"].toInt();
 
     auto dn = d_nodes_in.contiguous();
-    auto d_nd = at::mm(dn, w_exp);
-    auto dw_exp = ctx->needs_input_grad(9) ? at::mm(dn.t(), nd) : at::Tensor();
-    auto db_exp = ctx->needs_input_grad(10) ? col_sum_fp32(dn) : at::Tensor();
+    auto d_nd = e113_lt::lt_linear_bwd_dx(dn, w_exp);
+    auto [dw_exp, db_exp] = e113_lt::lt_linear_bwd_dw_db(
+        dn, nd, ctx->needs_input_grad(9), ctx->needs_input_grad(10), col_sum_fp32);
 
-    auto d_context = at::mm(d_nd, w_out);
-    auto dw_out = ctx->needs_input_grad(7) ? at::mm(d_nd.t(), context_nodes) : at::Tensor();
-    auto db_out = ctx->needs_input_grad(8) ? col_sum_fp32(d_nd) : at::Tensor();
+    auto d_context = e113_lt::lt_linear_bwd_dx(d_nd, w_out);
+    auto [dw_out, db_out] = e113_lt::lt_linear_bwd_dw_db(
+        d_nd, context_nodes, ctx->needs_input_grad(7), ctx->needs_input_grad(8), col_sum_fp32);
 
     auto [dq_nodes, dkv_all] = attn_1q_b1(
         d_context, q_nodes, kv_all, log_cutoff, stats_1q, row_ptr, csr_edges, center_order);
     auto w_q = w_qkv.narrow(0, 0, 256);
     auto w_kv = w_qkv.narrow(0, 256, 512);
-    auto d_x_norm = at::mm(dkv_all, w_kv);
+    auto d_x_norm = e113_lt::lt_linear_bwd_dx(dkv_all, w_kv);
     d_x_norm.narrow(0, 0, n_nodes).addmm_(dq_nodes, w_q);
 
     at::Tensor dw_qkv;
-    if (ctx->needs_input_grad(5)) {
-      auto dw_q = at::mm(dq_nodes.t(), x_norm.narrow(0, 0, n_nodes));
-      auto dw_kv = at::mm(dkv_all.t(), x_norm);
-      dw_qkv = at::cat({dw_q, dw_kv}, 0);
-    }
     at::Tensor db_qkv;
-    if (ctx->needs_input_grad(6)) {
-      db_qkv = at::cat({col_sum_fp32(dq_nodes), col_sum_fp32(dkv_all)}, 0);
+    const bool need_wqkv = ctx->needs_input_grad(5);
+    const bool need_bqkv = ctx->needs_input_grad(6);
+    if (e113_lt::tf32_enabled() && need_wqkv) {
+      dw_qkv = at::empty_like(w_qkv);
+      auto dw_q_view = dw_qkv.narrow(0, 0, 256);
+      auto dw_kv_view = dw_qkv.narrow(0, 256, 512);
+      bool ok_q = e113_lt::lt_linear_bwd_dw_db_out_impl(dq_nodes, x_norm.narrow(0, 0, n_nodes), dw_q_view, nullptr);
+      bool ok_kv = e113_lt::lt_linear_bwd_dw_db_out_impl(dkv_all, x_norm, dw_kv_view, nullptr);
+      if (!ok_q || !ok_kv) {
+        dw_qkv = at::cat({at::mm(dq_nodes.t(), x_norm.narrow(0, 0, n_nodes)), at::mm(dkv_all.t(), x_norm)}, 0);
+      }
+      if (need_bqkv) {
+        db_qkv = at::cat({col_sum_fp32(dq_nodes), col_sum_fp32(dkv_all)}, 0);
+      }
+    } else {
+      if (need_wqkv) {
+        auto dw_q = at::mm(dq_nodes.t(), x_norm.narrow(0, 0, n_nodes));
+        auto dw_kv = at::mm(dkv_all.t(), x_norm);
+        dw_qkv = at::cat({dw_q, dw_kv}, 0);
+      }
+      if (need_bqkv) {
+        db_qkv = at::cat({col_sum_fp32(dq_nodes), col_sum_fp32(dkv_all)}, 0);
+      }
     }
 
     auto [d_nodes_256, d_edges_total, dw_norm] = rms_split_bwd(
         d_x_norm, nodes_256, edges, w_norm, inv_rms, c10::nullopt);
-    auto d_nodes_total = ctx->needs_input_grad(0) ? at::addmm(dn, d_nodes_256, w_con) : at::Tensor();
-    auto dw_con = ctx->needs_input_grad(2) ? at::mm(d_nodes_256.t(), nodes) : at::Tensor();
-    auto db_con = ctx->needs_input_grad(3) ? col_sum_fp32(d_nodes_256) : at::Tensor();
+    auto d_nodes_total = ctx->needs_input_grad(0)
+        ? e113_lt::lt_linear_bwd_dx(d_nodes_256, w_con, dn)
+        : at::Tensor();
+    auto [dw_con, db_con] = e113_lt::lt_linear_bwd_dw_db(
+        d_nodes_256, nodes, ctx->needs_input_grad(2), ctx->needs_input_grad(3), col_sum_fp32);
 
     variable_list out(16);
     out[0] = d_nodes_total;
@@ -2550,6 +2673,719 @@ at::Tensor nc_local_attention_1q_autograd(
       log_cutoff, row_ptr, csr_edges, center_order, eps);
 }
 
+// =============================================================================
+// 5. Pure C++ TF32 Fused FFN (Edge + Node), ReverseFusion MLP, and Bias-Linear
+// =============================================================================
+__device__ __forceinline__ float nc_sig(float x) {
+  return __fdiv_rn(1.0f, __fadd_rn(1.0f, expf(-x)));
+}
+
+__device__ __forceinline__ float nc_silu_f(float x) {
+  return __fmul_rn(x, nc_sig(x));
+}
+
+__device__ __forceinline__ float nc_silu_b(float dy, float x) {
+  const float s = nc_sig(x);
+  return __fmul_rn(__fmul_rn(dy, s), __fmaf_rn(x, __fsub_rn(1.0f, s), 1.0f));
+}
+
+__global__ __launch_bounds__(256) void nc_silu_fwd_vec4_kernel(
+    const float4* __restrict__ x4,
+    float4* __restrict__ out4,
+    int64_t total4) {
+  const int64_t idx = static_cast<int64_t>(blockIdx.x) * 256 + threadIdx.x;
+  if (idx >= total4) return;
+  const float4 v = x4[idx];
+  out4[idx] = make_float4(nc_silu_f(v.x), nc_silu_f(v.y), nc_silu_f(v.z), nc_silu_f(v.w));
+}
+
+__global__ __launch_bounds__(256) void nc_silu_bwd_vec4_kernel(
+    const float4* __restrict__ dy4,
+    const float4* __restrict__ x4,
+    float4* __restrict__ dx4,
+    int64_t total4) {
+  const int64_t idx = static_cast<int64_t>(blockIdx.x) * 256 + threadIdx.x;
+  if (idx >= total4) return;
+  const float4 dy = dy4[idx];
+  const float4 x = x4[idx];
+  dx4[idx] = make_float4(nc_silu_b(dy.x, x.x), nc_silu_b(dy.y, x.y), nc_silu_b(dy.z, x.z), nc_silu_b(dy.w, x.w));
+}
+
+__global__ __launch_bounds__(256) void nc_historical_gate_fwd_vec4_kernel(
+    const float4* __restrict__ proj4,
+    float4* __restrict__ out4,
+    int64_t total4,
+    int shift,
+    int64_t h_vec4) {
+  const int64_t idx = static_cast<int64_t>(blockIdx.x) * 256 + threadIdx.x;
+  if (idx >= total4) return;
+  const int64_t r = idx >> shift;
+  const int64_t c4 = idx & (h_vec4 - 1);
+  const int64_t base4 = r * (2 * h_vec4) + c4;
+  const float4 v = proj4[base4];
+  const float4 g = proj4[base4 + h_vec4];
+  out4[idx] = make_float4(
+      __fmul_rn(v.x, nc_sig(g.x)),
+      __fmul_rn(v.y, nc_sig(g.y)),
+      __fmul_rn(v.z, nc_sig(g.z)),
+      __fmul_rn(v.w, nc_sig(g.w)));
+}
+
+__global__ __launch_bounds__(256) void nc_historical_gate_bwd_vec4_kernel(
+    const float4* __restrict__ dy4,
+    const float4* __restrict__ proj4,
+    float4* __restrict__ dproj4,
+    int64_t total4,
+    int shift,
+    int64_t h_vec4) {
+  const int64_t idx = static_cast<int64_t>(blockIdx.x) * 256 + threadIdx.x;
+  if (idx >= total4) return;
+  const int64_t r = idx >> shift;
+  const int64_t c4 = idx & (h_vec4 - 1);
+  const int64_t base4 = r * (2 * h_vec4) + c4;
+  const float4 v = proj4[base4];
+  const float4 g = proj4[base4 + h_vec4];
+  const float4 dy = dy4[idx];
+  const float sx = nc_sig(g.x);
+  const float sy = nc_sig(g.y);
+  const float sz = nc_sig(g.z);
+  const float sw = nc_sig(g.w);
+  dproj4[base4] = make_float4(
+      __fmul_rn(dy.x, sx), __fmul_rn(dy.y, sy), __fmul_rn(dy.z, sz), __fmul_rn(dy.w, sw));
+  dproj4[base4 + h_vec4] = make_float4(
+      __fmul_rn(__fmul_rn(__fmul_rn(dy.x, v.x), __fsub_rn(1.0f, sx)), sx),
+      __fmul_rn(__fmul_rn(__fmul_rn(dy.y, v.y), __fsub_rn(1.0f, sy)), sy),
+      __fmul_rn(__fmul_rn(__fmul_rn(dy.z, v.z), __fsub_rn(1.0f, sz)), sz),
+      __fmul_rn(__fmul_rn(__fmul_rn(dy.w, v.w), __fsub_rn(1.0f, sw)), sw));
+}
+
+__global__ __launch_bounds__(256) void nc_silu_bwd_w256_partials_kernel(
+    const float4* __restrict__ dy4,
+    const float4* __restrict__ x4,
+    float4* __restrict__ dx4,
+    float4* __restrict__ partials4,
+    int rows,
+    int rows_per_split) {
+  const int tx = threadIdx.x;  // 0..63
+  const int ty = threadIdx.y;  // 0..3
+  const int split = blockIdx.x;
+  const int row_begin = split * rows_per_split;
+  const int row_end = min(rows, row_begin + rows_per_split);
+
+  float4 acc = make_float4(0.f, 0.f, 0.f, 0.f);
+  for (int r = row_begin + ty; r < row_end; r += 4) {
+    const int64_t off = static_cast<int64_t>(r) * 64 + tx;
+    const float4 dy = dy4[off];
+    const float4 x = x4[off];
+    const float4 dp = make_float4(
+        nc_silu_b(dy.x, x.x), nc_silu_b(dy.y, x.y),
+        nc_silu_b(dy.z, x.z), nc_silu_b(dy.w, x.w));
+    dx4[off] = dp;
+    acc = f4_add(acc, dp);
+  }
+  __shared__ float4 smem[4][64];
+  smem[ty][tx] = acc;
+  __syncthreads();
+  if (ty == 0) {
+    partials4[static_cast<int64_t>(split) * 64 + tx] =
+        f4_add(f4_add(smem[0][tx], smem[1][tx]), f4_add(smem[2][tx], smem[3][tx]));
+  }
+}
+
+__global__ __launch_bounds__(256) void nc_historical_gate_bwd_partials_kernel(
+    const float4* __restrict__ dy4,
+    const float4* __restrict__ proj4,
+    float4* __restrict__ dproj4,
+    float4* __restrict__ partials4,
+    int rows,
+    int h_vec4,
+    int rows_per_split) {
+  const int tx = threadIdx.x;  // 0..63
+  const int ty = threadIdx.y;  // 0..3
+  const int c4 = blockIdx.x * 64 + tx;
+  const int split = blockIdx.y;
+  const int row_begin = split * rows_per_split;
+  const int row_end = min(rows, row_begin + rows_per_split);
+
+  float4 acc_v = make_float4(0.f, 0.f, 0.f, 0.f);
+  float4 acc_g = make_float4(0.f, 0.f, 0.f, 0.f);
+  if (c4 < h_vec4) {
+    for (int r = row_begin + ty; r < row_end; r += 4) {
+      const int64_t base4 = static_cast<int64_t>(r) * (2 * h_vec4) + c4;
+      const float4 v = proj4[base4];
+      const float4 g = proj4[base4 + h_vec4];
+      const float4 dy = dy4[static_cast<int64_t>(r) * h_vec4 + c4];
+      const float sx = nc_sig(g.x);
+      const float sy = nc_sig(g.y);
+      const float sz = nc_sig(g.z);
+      const float sw = nc_sig(g.w);
+      const float4 dv = make_float4(
+          __fmul_rn(dy.x, sx), __fmul_rn(dy.y, sy),
+          __fmul_rn(dy.z, sz), __fmul_rn(dy.w, sw));
+      const float4 dg = make_float4(
+          __fmul_rn(__fmul_rn(__fmul_rn(dy.x, v.x), __fsub_rn(1.0f, sx)), sx),
+          __fmul_rn(__fmul_rn(__fmul_rn(dy.y, v.y), __fsub_rn(1.0f, sy)), sy),
+          __fmul_rn(__fmul_rn(__fmul_rn(dy.z, v.z), __fsub_rn(1.0f, sz)), sz),
+          __fmul_rn(__fmul_rn(__fmul_rn(dy.w, v.w), __fsub_rn(1.0f, sw)), sw));
+      dproj4[base4] = dv;
+      dproj4[base4 + h_vec4] = dg;
+      acc_v = f4_add(acc_v, dv);
+      acc_g = f4_add(acc_g, dg);
+    }
+  }
+  __shared__ float4 smem_v[4][64];
+  __shared__ float4 smem_g[4][64];
+  smem_v[ty][tx] = acc_v;
+  smem_g[ty][tx] = acc_g;
+  __syncthreads();
+  if (ty == 0 && c4 < h_vec4) {
+    const int64_t p_base = static_cast<int64_t>(split) * (2 * h_vec4);
+    partials4[p_base + c4] =
+        f4_add(f4_add(smem_v[0][tx], smem_v[1][tx]), f4_add(smem_v[2][tx], smem_v[3][tx]));
+    partials4[p_base + h_vec4 + c4] =
+        f4_add(f4_add(smem_g[0][tx], smem_g[1][tx]), f4_add(smem_g[2][tx], smem_g[3][tx]));
+  }
+}
+
+__global__ __launch_bounds__(128) void nc_rms_fwd_w256_kernel(
+    const float4* __restrict__ x4,
+    const float4* __restrict__ w4,
+    float4* __restrict__ out4,
+    float* __restrict__ inv_rms,
+    int rows,
+    float eps) {
+  const int tx = threadIdx.x;  // 0..31
+  const int ty = threadIdx.y;  // 0..3
+  const int r = blockIdx.x * 4 + ty;
+  if (r >= rows) return;
+  const int64_t base = static_cast<int64_t>(r) * 64;
+  const float4 a = x4[base + tx];
+  const float4 b = x4[base + 32 + tx];
+  float sq = __fmaf_rn(a.x, a.x, __fmaf_rn(a.y, a.y, __fmaf_rn(a.z, a.z, __fmul_rn(a.w, a.w))));
+  sq = __fmaf_rn(b.x, b.x, __fmaf_rn(b.y, b.y, __fmaf_rn(b.z, b.z, __fmaf_rn(b.w, b.w, sq))));
+  sq = warp_reduce_sum(sq);
+  const float inv = rsqrtf(__fmaf_rn(sq, 1.0f / 256.0f, eps));
+  if (tx == 0) inv_rms[r] = inv;
+  out4[base + tx]      = f4_mul(f4_scale(a, inv), w4[tx]);
+  out4[base + 32 + tx] = f4_mul(f4_scale(b, inv), w4[32 + tx]);
+}
+
+__global__ __launch_bounds__(256) void nc_rms_fwd_w1024_kernel(
+    const float4* __restrict__ x4,
+    const float4* __restrict__ w4,
+    float4* __restrict__ out4,
+    float* __restrict__ inv_rms,
+    int rows,
+    float eps) {
+  __shared__ float sWarp[8];
+  const int tx = threadIdx.x;  // 0..255
+  const int r = blockIdx.x;
+  if (r >= rows) return;
+  const int64_t off = static_cast<int64_t>(r) * 256 + tx;
+  const float4 a = x4[off];
+  float sq = __fmaf_rn(a.x, a.x, __fmaf_rn(a.y, a.y, __fmaf_rn(a.z, a.z, __fmul_rn(a.w, a.w))));
+  sq = warp_reduce_sum(sq);
+  if ((tx & 31) == 0) sWarp[tx >> 5] = sq;
+  __syncthreads();
+  if (tx < 32) {
+    float v = (tx < 8) ? sWarp[tx] : 0.0f;
+    #pragma unroll
+    for (int d = 4; d >= 1; d >>= 1) {
+      v = __fadd_rn(v, __shfl_xor_sync(kFullMask, v, d));
+    }
+    if (tx == 0) {
+      const float inv = rsqrtf(__fmaf_rn(v, 1.0f / 1024.0f, eps));
+      sWarp[0] = inv;
+      inv_rms[r] = inv;
+    }
+  }
+  __syncthreads();
+  out4[off] = f4_mul(f4_scale(a, sWarp[0]), w4[tx]);
+}
+
+__global__ __launch_bounds__(256) void nc_rms_bwd_res_w256_partials_kernel(
+    const float4* __restrict__ grad_norm4,
+    const float4* __restrict__ x4,
+    const float4* __restrict__ w4,
+    const float* __restrict__ inv_rms,
+    const float4* __restrict__ skip_dy4,
+    int rows,
+    float4* __restrict__ dx4,
+    float4* __restrict__ partials4) {
+  const int tx = threadIdx.x;  // 0..63
+  const int ty = threadIdx.y;  // 0..3
+  const float4 g4 = w4[tx];
+  float4 acc_dg = make_float4(0.f, 0.f, 0.f, 0.f);
+  __shared__ float warp_dots[4][2];
+  const int row_step = gridDim.x * 4;
+
+  for (int base_r = blockIdx.x * 4; base_r < rows; base_r += row_step) {
+    const int r = base_r + ty;
+    float4 dy4 = make_float4(0.f, 0.f, 0.f, 0.f);
+    float4 xv4 = make_float4(0.f, 0.f, 0.f, 0.f);
+    float inv = 0.0f;
+    float dot = 0.0f;
+    if (r < rows) {
+      const int64_t off = static_cast<int64_t>(r) * 64 + tx;
+      dy4 = grad_norm4[off];
+      xv4 = x4[off];
+      inv = inv_rms[r];
+      const float ux = __fmul_rn(dy4.x, xv4.x);
+      const float uy = __fmul_rn(dy4.y, xv4.y);
+      const float uz = __fmul_rn(dy4.z, xv4.z);
+      const float uw = __fmul_rn(dy4.w, xv4.w);
+      acc_dg.x = __fadd_rn(acc_dg.x, __fmul_rn(ux, inv));
+      acc_dg.y = __fadd_rn(acc_dg.y, __fmul_rn(uy, inv));
+      acc_dg.z = __fadd_rn(acc_dg.z, __fmul_rn(uz, inv));
+      acc_dg.w = __fadd_rn(acc_dg.w, __fmul_rn(uw, inv));
+      dot = __fadd_rn(__fadd_rn(__fmul_rn(ux, g4.x), __fmul_rn(uy, g4.y)),
+                      __fadd_rn(__fmul_rn(uz, g4.z), __fmul_rn(uw, g4.w)));
+    }
+    #pragma unroll
+    for (int delta = 16; delta > 0; delta >>= 1) {
+      dot = __fadd_rn(dot, __shfl_down_sync(kFullMask, dot, delta));
+    }
+    if ((tx & 31) == 0) warp_dots[ty][tx >> 5] = dot;
+    __syncthreads();
+    if (r < rows) {
+      const int64_t off = static_cast<int64_t>(r) * 64 + tx;
+      const float row_dot = __fadd_rn(warp_dots[ty][0], warp_dots[ty][1]);
+      const float c2 = __fmul_rn(__fmul_rn(row_dot, __fmul_rn(inv, 1.0f / 256.0f)), __fmul_rn(inv, inv));
+      const float4 sk = skip_dy4[off];
+      dx4[off] = make_float4(
+          __fadd_rn(sk.x, __fsub_rn(__fmul_rn(dy4.x, __fmul_rn(g4.x, inv)), __fmul_rn(xv4.x, c2))),
+          __fadd_rn(sk.y, __fsub_rn(__fmul_rn(dy4.y, __fmul_rn(g4.y, inv)), __fmul_rn(xv4.y, c2))),
+          __fadd_rn(sk.z, __fsub_rn(__fmul_rn(dy4.z, __fmul_rn(g4.z, inv)), __fmul_rn(xv4.z, c2))),
+          __fadd_rn(sk.w, __fsub_rn(__fmul_rn(dy4.w, __fmul_rn(g4.w, inv)), __fmul_rn(xv4.w, c2))));
+    }
+    __syncthreads();
+  }
+  __shared__ float4 smem_dg[4][64];
+  smem_dg[ty][tx] = acc_dg;
+  __syncthreads();
+  if (ty == 0) {
+    partials4[static_cast<int64_t>(blockIdx.x) * 64 + tx] =
+        f4_add(f4_add(smem_dg[0][tx], smem_dg[1][tx]), f4_add(smem_dg[2][tx], smem_dg[3][tx]));
+  }
+}
+
+__global__ __launch_bounds__(256) void nc_rms_bwd_res_w1024_partials_kernel(
+    const float4* __restrict__ grad_norm4,
+    const float4* __restrict__ x4,
+    const float4* __restrict__ w4,
+    const float* __restrict__ inv_rms,
+    const float4* __restrict__ skip_dy4,
+    int rows,
+    float4* __restrict__ dx4,
+    float4* __restrict__ partials4) {
+  const int tx = threadIdx.x;  // 0..255
+  const float4 g4 = w4[tx];
+  float4 acc_dg = make_float4(0.f, 0.f, 0.f, 0.f);
+  __shared__ float warp_dots[8];
+
+  for (int r = blockIdx.x; r < rows; r += gridDim.x) {
+    const int64_t off = static_cast<int64_t>(r) * 256 + tx;
+    const float4 dy4 = grad_norm4[off];
+    const float4 xv4 = x4[off];
+    const float inv = inv_rms[r];
+    const float ux = __fmul_rn(dy4.x, xv4.x);
+    const float uy = __fmul_rn(dy4.y, xv4.y);
+    const float uz = __fmul_rn(dy4.z, xv4.z);
+    const float uw = __fmul_rn(dy4.w, xv4.w);
+    acc_dg.x = __fadd_rn(acc_dg.x, __fmul_rn(ux, inv));
+    acc_dg.y = __fadd_rn(acc_dg.y, __fmul_rn(uy, inv));
+    acc_dg.z = __fadd_rn(acc_dg.z, __fmul_rn(uz, inv));
+    acc_dg.w = __fadd_rn(acc_dg.w, __fmul_rn(uw, inv));
+    float dot = __fadd_rn(__fadd_rn(__fmul_rn(ux, g4.x), __fmul_rn(uy, g4.y)),
+                          __fadd_rn(__fmul_rn(uz, g4.z), __fmul_rn(uw, g4.w)));
+    #pragma unroll
+    for (int delta = 16; delta > 0; delta >>= 1) {
+      dot = __fadd_rn(dot, __shfl_down_sync(kFullMask, dot, delta));
+    }
+    if ((tx & 31) == 0) warp_dots[tx >> 5] = dot;
+    __syncthreads();
+    if (tx < 32) {
+      float v = (tx < 8) ? warp_dots[tx] : 0.0f;
+      #pragma unroll
+      for (int d = 4; d >= 1; d >>= 1) {
+        v = __fadd_rn(v, __shfl_xor_sync(kFullMask, v, d));
+      }
+      if (tx == 0) warp_dots[0] = v;
+    }
+    __syncthreads();
+    const float total_dot = warp_dots[0];
+    const float c2 = __fmul_rn(__fmul_rn(total_dot, __fmul_rn(inv, 1.0f / 1024.0f)), __fmul_rn(inv, inv));
+    const float4 sk = skip_dy4[off];
+    dx4[off] = make_float4(
+        __fadd_rn(sk.x, __fsub_rn(__fmul_rn(dy4.x, __fmul_rn(g4.x, inv)), __fmul_rn(xv4.x, c2))),
+        __fadd_rn(sk.y, __fsub_rn(__fmul_rn(dy4.y, __fmul_rn(g4.y, inv)), __fmul_rn(xv4.y, c2))),
+        __fadd_rn(sk.z, __fsub_rn(__fmul_rn(dy4.z, __fmul_rn(g4.z, inv)), __fmul_rn(xv4.z, c2))),
+        __fadd_rn(sk.w, __fsub_rn(__fmul_rn(dy4.w, __fmul_rn(g4.w, inv)), __fmul_rn(xv4.w, c2))));
+    __syncthreads();
+  }
+  partials4[static_cast<int64_t>(blockIdx.x) * 256 + tx] = acc_dg;
+}
+
+std::tuple<at::Tensor, at::Tensor> nc_rms_fwd_fast(
+    const at::Tensor& x,
+    const at::Tensor& w,
+    double eps) {
+  const c10::cuda::CUDAGuard guard(x.device());
+  const int64_t rows = x.size(0);
+  const int64_t cols = x.size(1);
+  auto out = at::empty_like(x);
+  auto inv = at::empty({rows}, x.options());
+  if (rows == 0) return {out, inv};
+  const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+  if (cols == 256) {
+    nc_rms_fwd_w256_kernel<<<static_cast<unsigned>((rows + 3) / 4), dim3(32, 4), 0, stream>>>(
+        reinterpret_cast<const float4*>(x.const_data_ptr<float>()),
+        reinterpret_cast<const float4*>(w.const_data_ptr<float>()),
+        reinterpret_cast<float4*>(out.mutable_data_ptr<float>()),
+        inv.mutable_data_ptr<float>(),
+        static_cast<int>(rows),
+        static_cast<float>(eps));
+  } else {
+    TORCH_CHECK(cols == 1024, "nc_rms_fwd_fast supports cols 256 or 1024");
+    nc_rms_fwd_w1024_kernel<<<static_cast<unsigned>(rows), 256, 0, stream>>>(
+        reinterpret_cast<const float4*>(x.const_data_ptr<float>()),
+        reinterpret_cast<const float4*>(w.const_data_ptr<float>()),
+        reinterpret_cast<float4*>(out.mutable_data_ptr<float>()),
+        inv.mutable_data_ptr<float>(),
+        static_cast<int>(rows),
+        static_cast<float>(eps));
+  }
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return {out, inv};
+}
+
+std::tuple<at::Tensor, at::Tensor> nc_rms_bwd_res_fast(
+    const at::Tensor& d_normed,
+    const at::Tensor& x,
+    const at::Tensor& w,
+    const at::Tensor& inv_rms,
+    const at::Tensor& skip_dy) {
+  const c10::cuda::CUDAGuard guard(x.device());
+  const int64_t rows = x.size(0);
+  const int64_t cols = x.size(1);
+  auto dx = at::empty_like(x);
+  auto dw = at::zeros_like(w);
+  if (rows == 0) return {dx, dw};
+  const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+  if (cols == 256) {
+    const int num_ctas = std::min<int>(std::max<int>(1, static_cast<int>((rows + 15) / 16)), 560);
+    auto partials = at::empty({num_ctas, 256}, x.options());
+    nc_rms_bwd_res_w256_partials_kernel<<<static_cast<unsigned>(num_ctas), dim3(64, 4), 0, stream>>>(
+        reinterpret_cast<const float4*>(d_normed.const_data_ptr<float>()),
+        reinterpret_cast<const float4*>(x.const_data_ptr<float>()),
+        reinterpret_cast<const float4*>(w.const_data_ptr<float>()),
+        inv_rms.const_data_ptr<float>(),
+        reinterpret_cast<const float4*>(skip_dy.const_data_ptr<float>()),
+        static_cast<int>(rows),
+        reinterpret_cast<float4*>(dx.mutable_data_ptr<float>()),
+        reinterpret_cast<float4*>(partials.mutable_data_ptr<float>()));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    reduce_float4_partials_kernel<<<2, dim3(32, 8), 0, stream>>>(
+        reinterpret_cast<const float4*>(partials.const_data_ptr<float>()),
+        num_ctas, 64, reinterpret_cast<float4*>(dw.mutable_data_ptr<float>()));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+  } else {
+    TORCH_CHECK(cols == 1024, "nc_rms_bwd_res_fast supports cols 256 or 1024");
+    const int num_ctas = std::min<int>(std::max<int>(1, static_cast<int>((rows + 3) / 4)), 440);
+    auto partials = at::empty({num_ctas, 1024}, x.options());
+    nc_rms_bwd_res_w1024_partials_kernel<<<static_cast<unsigned>(num_ctas), 256, 0, stream>>>(
+        reinterpret_cast<const float4*>(d_normed.const_data_ptr<float>()),
+        reinterpret_cast<const float4*>(x.const_data_ptr<float>()),
+        reinterpret_cast<const float4*>(w.const_data_ptr<float>()),
+        inv_rms.const_data_ptr<float>(),
+        reinterpret_cast<const float4*>(skip_dy.const_data_ptr<float>()),
+        static_cast<int>(rows),
+        reinterpret_cast<float4*>(dx.mutable_data_ptr<float>()),
+        reinterpret_cast<float4*>(partials.mutable_data_ptr<float>()));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+    reduce_float4_partials_kernel<<<8, dim3(32, 8), 0, stream>>>(
+        reinterpret_cast<const float4*>(partials.const_data_ptr<float>()),
+        num_ctas, 256, reinterpret_cast<float4*>(dw.mutable_data_ptr<float>()));
+    C10_CUDA_KERNEL_LAUNCH_CHECK();
+  }
+  return {dx, dw};
+}
+
+class NCLinearTF32Node : public torch::autograd::Function<NCLinearTF32Node> {
+ public:
+  static at::Tensor forward(
+      AutogradContext* ctx,
+      const at::Tensor& x,
+      const at::Tensor& w,
+      const at::Tensor& b) {
+    ctx->set_materialize_grads(false);
+    auto out = e113_lt::lt_linear_fwd(x, w, b);
+    ctx->save_for_backward({x, w});
+    return out;
+  }
+
+  static variable_list backward(AutogradContext* ctx, variable_list grads) {
+    if (!grads[0].defined()) return variable_list(3);
+    const auto s = ctx->get_saved_variables();
+    const auto& x = s[0];
+    const auto& w = s[1];
+    auto dy = grads[0].contiguous();
+    auto dx = ctx->needs_input_grad(0) ? e113_lt::lt_linear_bwd_dx(dy, w) : at::Tensor();
+    auto [dw, db] = e113_lt::lt_linear_bwd_dw_db(
+        dy, x, ctx->needs_input_grad(1), ctx->needs_input_grad(2), col_sum_fp32);
+    return {dx, dw, db};
+  }
+};
+
+class NCReverseMLPTF32Node : public torch::autograd::Function<NCReverseMLPTF32Node> {
+ public:
+  static at::Tensor forward(
+      AutogradContext* ctx,
+      const at::Tensor& x,
+      const at::Tensor& w1,
+      const at::Tensor& b1,
+      const at::Tensor& w2,
+      const at::Tensor& b2) {
+    ctx->set_materialize_grads(false);
+    const c10::cuda::CUDAGuard guard(x.device());
+    auto pre = e113_lt::lt_linear_fwd(x, w1, b1);
+    auto hidden = at::empty_like(pre);
+    const int64_t total4 = pre.numel() / 4;
+    if (total4 > 0) {
+      const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+      nc_silu_fwd_vec4_kernel<<<static_cast<unsigned>((total4 + 255) / 256), 256, 0, stream>>>(
+          reinterpret_cast<const float4*>(pre.const_data_ptr<float>()),
+          reinterpret_cast<float4*>(hidden.mutable_data_ptr<float>()),
+          total4);
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    auto out = e113_lt::lt_linear_fwd(hidden, w2, b2);
+    ctx->save_for_backward({x, pre, hidden, w1, w2});
+    return out;
+  }
+
+  static variable_list backward(AutogradContext* ctx, variable_list grads) {
+    if (!grads[0].defined()) return variable_list(5);
+    const auto s = ctx->get_saved_variables();
+    const auto& x = s[0];
+    const auto& pre = s[1];
+    const auto& hidden = s[2];
+    const auto& w1 = s[3];
+    const auto& w2 = s[4];
+    const c10::cuda::CUDAGuard guard(x.device());
+
+    auto dy = grads[0].contiguous();
+    auto [dw2, db2] = e113_lt::lt_linear_bwd_dw_db(
+        dy, hidden, ctx->needs_input_grad(3), ctx->needs_input_grad(4), col_sum_fp32);
+    auto d_hidden = e113_lt::lt_linear_bwd_dx(dy, w2);
+    auto d_pre = at::empty_like(pre);
+    const int64_t rows = pre.size(0);
+    const int64_t cols = pre.size(1);
+    const bool need_w1 = ctx->needs_input_grad(1);
+    const bool need_b1 = ctx->needs_input_grad(2);
+    at::Tensor db1;
+    bool fused_db1 = false;
+    if (rows > 0 && cols == 256 && need_b1 && aligned16(d_hidden) && aligned16(pre) && aligned16(d_pre)) {
+      const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+      const int target_splits = std::min<int>(140, std::max<int>(1, static_cast<int>((rows + 511) / 512)));
+      const int rows_per_split = static_cast<int>((rows + target_splits - 1) / target_splits);
+      const int num_splits = static_cast<int>((rows + rows_per_split - 1) / rows_per_split);
+      db1 = at::empty({256}, pre.options());
+      if (num_splits == 1) {
+        nc_silu_bwd_w256_partials_kernel<<<1, dim3(64, 4), 0, stream>>>(
+            reinterpret_cast<const float4*>(d_hidden.const_data_ptr<float>()),
+            reinterpret_cast<const float4*>(pre.const_data_ptr<float>()),
+            reinterpret_cast<float4*>(d_pre.mutable_data_ptr<float>()),
+            reinterpret_cast<float4*>(db1.mutable_data_ptr<float>()),
+            static_cast<int>(rows), rows_per_split);
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+      } else {
+        auto partials = at::empty({num_splits, 256}, pre.options());
+        nc_silu_bwd_w256_partials_kernel<<<static_cast<unsigned>(num_splits), dim3(64, 4), 0, stream>>>(
+            reinterpret_cast<const float4*>(d_hidden.const_data_ptr<float>()),
+            reinterpret_cast<const float4*>(pre.const_data_ptr<float>()),
+            reinterpret_cast<float4*>(d_pre.mutable_data_ptr<float>()),
+            reinterpret_cast<float4*>(partials.mutable_data_ptr<float>()),
+            static_cast<int>(rows), rows_per_split);
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+        reduce_float4_partials_kernel<<<2, dim3(32, 8), 0, stream>>>(
+            reinterpret_cast<const float4*>(partials.const_data_ptr<float>()),
+            num_splits, 64, reinterpret_cast<float4*>(db1.mutable_data_ptr<float>()));
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+      }
+      fused_db1 = true;
+    } else {
+      const int64_t total4 = pre.numel() / 4;
+      if (total4 > 0) {
+        const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+        nc_silu_bwd_vec4_kernel<<<static_cast<unsigned>((total4 + 255) / 256), 256, 0, stream>>>(
+            reinterpret_cast<const float4*>(d_hidden.const_data_ptr<float>()),
+            reinterpret_cast<const float4*>(pre.const_data_ptr<float>()),
+            reinterpret_cast<float4*>(d_pre.mutable_data_ptr<float>()),
+            total4);
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+      }
+    }
+    auto [dw1, db1_fb] = e113_lt::lt_linear_bwd_dw_db(
+        d_pre, x, need_w1, need_b1 && !fused_db1, col_sum_fp32);
+    if (!fused_db1) db1 = db1_fb;
+    auto dx = ctx->needs_input_grad(0) ? e113_lt::lt_linear_bwd_dx(d_pre, w1) : at::Tensor();
+    return {dx, dw1, db1, dw2, db2};
+  }
+};
+
+class NCFFNBranchTF32Node : public torch::autograd::Function<NCFFNBranchTF32Node> {
+ public:
+  static at::Tensor forward(
+      AutogradContext* ctx,
+      const at::Tensor& x,       // 0: [rows, W] (W = 256 or 1024)
+      const at::Tensor& w_norm,  // 1: [W]
+      const at::Tensor& w_in,    // 2: [2*H, W] (H = 512 or 2048)
+      const at::Tensor& b_in,    // 3: [2*H]
+      const at::Tensor& w_out,   // 4: [W, H]
+      const at::Tensor& b_out,   // 5: [W]
+      double eps) {              // 6
+    ctx->set_materialize_grads(false);
+    const c10::cuda::CUDAGuard guard(x.device());
+    const int64_t rows = x.size(0);
+    const int64_t hidden = w_out.size(1);
+    const int64_t h_vec4 = hidden / 4;
+    const int shift = (h_vec4 == 128) ? 7 : 9;
+
+    auto [normed, inv_rms] = nc_rms_fwd_fast(x, w_norm, eps);
+    auto proj = e113_lt::lt_linear_fwd(normed, w_in, b_in);
+    auto gated = at::empty({rows, hidden}, x.options());
+    const int64_t total4 = rows * h_vec4;
+    if (total4 > 0) {
+      const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+      nc_historical_gate_fwd_vec4_kernel<<<static_cast<unsigned>((total4 + 255) / 256), 256, 0, stream>>>(
+          reinterpret_cast<const float4*>(proj.const_data_ptr<float>()),
+          reinterpret_cast<float4*>(gated.mutable_data_ptr<float>()),
+          total4, shift, h_vec4);
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    }
+    auto out = e113_lt::lt_linear_fwd(gated, w_out, b_out, x);
+    ctx->save_for_backward({x, normed, inv_rms, proj, gated, w_norm, w_in, w_out});
+    return out;
+  }
+
+  static variable_list backward(AutogradContext* ctx, variable_list grads) {
+    if (!grads[0].defined()) return variable_list(7);
+    const auto s = ctx->get_saved_variables();
+    const auto& x = s[0];
+    const auto& normed = s[1];
+    const auto& inv_rms = s[2];
+    const auto& proj = s[3];
+    const auto& gated = s[4];
+    const auto& w_norm = s[5];
+    const auto& w_in = s[6];
+    const auto& w_out = s[7];
+    const c10::cuda::CUDAGuard guard(x.device());
+
+    const int64_t rows = x.size(0);
+    const int64_t hidden = w_out.size(1);
+    const int64_t h_vec4 = hidden / 4;
+    const int shift = (h_vec4 == 128) ? 7 : 9;
+
+    auto dy = grads[0].contiguous();
+    auto [dw_out, db_out] = e113_lt::lt_linear_bwd_dw_db(
+        dy, gated, ctx->needs_input_grad(4), ctx->needs_input_grad(5), col_sum_fp32);
+    auto d_gated = e113_lt::lt_linear_bwd_dx(dy, w_out);
+
+    auto d_proj = at::empty_like(proj);
+    const bool need_w_in = ctx->needs_input_grad(2);
+    const bool need_b_in = ctx->needs_input_grad(3);
+    at::Tensor db_in;
+    bool fused_db_in = false;
+    if (rows > 0 && need_b_in && (h_vec4 % 64 == 0) &&
+        aligned16(d_gated) && aligned16(proj) && aligned16(d_proj)) {
+      const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+      const int x_blocks = static_cast<int>(h_vec4 / 64);
+      const int max_splits = std::max<int>(1, 220 / x_blocks);
+      const int target_splits = std::min<int>(max_splits, std::max<int>(1, static_cast<int>((rows + 255) / 256)));
+      const int rows_per_split = static_cast<int>((rows + target_splits - 1) / target_splits);
+      const int num_splits = static_cast<int>((rows + rows_per_split - 1) / rows_per_split);
+      const int out_cols = static_cast<int>(2 * hidden);
+      const int out_vec_cols = static_cast<int>(2 * h_vec4);
+      db_in = at::empty({out_cols}, proj.options());
+      const dim3 grid(static_cast<unsigned>(x_blocks), static_cast<unsigned>(num_splits));
+      if (num_splits == 1) {
+        nc_historical_gate_bwd_partials_kernel<<<grid, dim3(64, 4), 0, stream>>>(
+            reinterpret_cast<const float4*>(d_gated.const_data_ptr<float>()),
+            reinterpret_cast<const float4*>(proj.const_data_ptr<float>()),
+            reinterpret_cast<float4*>(d_proj.mutable_data_ptr<float>()),
+            reinterpret_cast<float4*>(db_in.mutable_data_ptr<float>()),
+            static_cast<int>(rows), static_cast<int>(h_vec4), rows_per_split);
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+      } else {
+        auto partials = at::empty({num_splits, out_cols}, proj.options());
+        nc_historical_gate_bwd_partials_kernel<<<grid, dim3(64, 4), 0, stream>>>(
+            reinterpret_cast<const float4*>(d_gated.const_data_ptr<float>()),
+            reinterpret_cast<const float4*>(proj.const_data_ptr<float>()),
+            reinterpret_cast<float4*>(d_proj.mutable_data_ptr<float>()),
+            reinterpret_cast<float4*>(partials.mutable_data_ptr<float>()),
+            static_cast<int>(rows), static_cast<int>(h_vec4), rows_per_split);
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+        reduce_float4_partials_kernel<<<static_cast<unsigned>((out_vec_cols + 31) / 32), dim3(32, 8), 0, stream>>>(
+            reinterpret_cast<const float4*>(partials.const_data_ptr<float>()),
+            num_splits, out_vec_cols, reinterpret_cast<float4*>(db_in.mutable_data_ptr<float>()));
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+      }
+      fused_db_in = true;
+    } else {
+      const int64_t total4 = rows * h_vec4;
+      if (total4 > 0) {
+        const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
+        nc_historical_gate_bwd_vec4_kernel<<<static_cast<unsigned>((total4 + 255) / 256), 256, 0, stream>>>(
+            reinterpret_cast<const float4*>(d_gated.const_data_ptr<float>()),
+            reinterpret_cast<const float4*>(proj.const_data_ptr<float>()),
+            reinterpret_cast<float4*>(d_proj.mutable_data_ptr<float>()),
+            total4, shift, h_vec4);
+        C10_CUDA_KERNEL_LAUNCH_CHECK();
+      }
+    }
+
+    auto [dw_in, db_in_fb] = e113_lt::lt_linear_bwd_dw_db(
+        d_proj, normed, need_w_in, need_b_in && !fused_db_in, col_sum_fp32);
+    if (!fused_db_in) db_in = db_in_fb;
+    auto d_normed = e113_lt::lt_linear_bwd_dx(d_proj, w_in);
+    auto [dx, dw_norm] = nc_rms_bwd_res_fast(d_normed, x, w_norm, inv_rms, dy);
+
+    variable_list out(7);
+    if (ctx->needs_input_grad(0)) out[0] = dx;
+    if (ctx->needs_input_grad(1)) out[1] = dw_norm;
+    out[2] = dw_in;
+    out[3] = db_in;
+    out[4] = dw_out;
+    out[5] = db_out;
+    return out;
+  }
+};
+
+at::Tensor nc_linear_tf32_autograd(const at::Tensor& x, const at::Tensor& w, const at::Tensor& b) {
+  return NCLinearTF32Node::apply(x, w, b);
+}
+
+at::Tensor nc_reverse_mlp_tf32_autograd(
+    const at::Tensor& x,
+    const at::Tensor& w1,
+    const at::Tensor& b1,
+    const at::Tensor& w2,
+    const at::Tensor& b2) {
+  return NCReverseMLPTF32Node::apply(x, w1, b1, w2, b2);
+}
+
+at::Tensor nc_ffn_branch_tf32_autograd(
+    const at::Tensor& x,
+    const at::Tensor& w_norm,
+    const at::Tensor& w_in,
+    const at::Tensor& b_in,
+    const at::Tensor& w_out,
+    const at::Tensor& b_out,
+    double eps) {
+  return NCFFNBranchTF32Node::apply(x, w_norm, w_in, b_in, w_out, b_out, eps);
+}
+
 }  // namespace
 
 TORCH_LIBRARY(e113_unpadded_nc, m) {
@@ -2565,6 +3401,9 @@ TORCH_LIBRARY(e113_unpadded_nc, m) {
   m.def("attn_1q_b1(Tensor grad_out, Tensor q_nodes, Tensor kv_all, Tensor log_cutoff, Tensor stats_1q, Tensor row_ptr, Tensor csr_edges, Tensor center_order) -> (Tensor, Tensor)");
   m.def("nc_local_attention_full_autograd(Tensor nodes, Tensor edges, Tensor w_con, Tensor b_con, Tensor w_norm, Tensor w_qkv, Tensor b_qkv, Tensor w_out, Tensor b_out, Tensor w_exp, Tensor b_exp, Tensor log_cutoff, Tensor row_ptr, Tensor csr_edges, Tensor center_order, float eps, int n_gt128, int n_gt64, int n_gt32, int max_len, int max_len_gt64) -> (Tensor, Tensor)");
   m.def("nc_local_attention_1q_autograd(Tensor nodes, Tensor edges, Tensor w_con, Tensor b_con, Tensor w_norm, Tensor w_qkv, Tensor b_qkv, Tensor w_out, Tensor b_out, Tensor w_exp, Tensor b_exp, Tensor log_cutoff, Tensor row_ptr, Tensor csr_edges, Tensor center_order, float eps) -> Tensor");
+  m.def("nc_linear_tf32_autograd(Tensor x, Tensor w, Tensor b) -> Tensor");
+  m.def("nc_reverse_mlp_tf32_autograd(Tensor x, Tensor w1, Tensor b1, Tensor w2, Tensor b2) -> Tensor");
+  m.def("nc_ffn_branch_tf32_autograd(Tensor x, Tensor w_norm, Tensor w_in, Tensor b_in, Tensor w_out, Tensor b_out, float eps) -> Tensor");
 }
 
 TORCH_LIBRARY_IMPL(e113_unpadded_nc, CUDA, m) {
@@ -2583,4 +3422,7 @@ TORCH_LIBRARY_IMPL(e113_unpadded_nc, CUDA, m) {
 TORCH_LIBRARY_IMPL(e113_unpadded_nc, CompositeImplicitAutograd, m) {
   m.impl("nc_local_attention_full_autograd", TORCH_FN(nc_local_attention_full_autograd));
   m.impl("nc_local_attention_1q_autograd", TORCH_FN(nc_local_attention_1q_autograd));
+  m.impl("nc_linear_tf32_autograd", TORCH_FN(nc_linear_tf32_autograd));
+  m.impl("nc_reverse_mlp_tf32_autograd", TORCH_FN(nc_reverse_mlp_tf32_autograd));
+  m.impl("nc_ffn_branch_tf32_autograd", TORCH_FN(nc_ffn_branch_tf32_autograd));
 }

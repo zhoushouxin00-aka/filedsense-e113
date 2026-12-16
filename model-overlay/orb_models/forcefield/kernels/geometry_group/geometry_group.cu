@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <tuple>
 
+#include "../unpadded_attention/cublaslt_tf32.cuh"
+
 namespace {
 
 constexpr int kWidth = 256;
@@ -205,14 +207,114 @@ std::tuple<at::Tensor, at::Tensor> silu_backward_scatter_dbias(
   return {dp_msg, dbias};
 }
 
+__global__ void geometry_silu_bwd_scatter_only_kernel(
+    const float4* __restrict__ grad_hidden,
+    const float4* __restrict__ preact,
+    int block_idx,
+    int total_vecs,
+    float4* __restrict__ dp_msg,
+    float4* __restrict__ dp_init_all) {
+  const int idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (idx >= total_vecs) {
+    return;
+  }
+  const float4 g = grad_hidden[idx];
+  const float4 x = preact[idx];
+  const float4 dp = make_float4(
+      silu_bwd(g.x, x.x), silu_bwd(g.y, x.y), silu_bwd(g.z, x.z), silu_bwd(g.w, x.w));
+  dp_msg[idx] = dp;
+  if (dp_init_all != nullptr) {
+    const int row = idx / kVecPerRow;
+    const int col = idx % kVecPerRow;
+    dp_init_all[static_cast<int64_t>(row) * kStackedVecPerRow + block_idx * kVecPerRow + col] = dp;
+  }
+}
+
+at::Tensor silu_backward_scatter_only(
+    const at::Tensor& grad_hidden,
+    const at::Tensor& preact,
+    const at::Tensor& dp_init_all,
+    int64_t block_idx) {
+  TORCH_CHECK(0 <= block_idx && block_idx < kBlocks, "invalid geometry block_idx");
+  TORCH_CHECK(aligned_fp32_2d(preact, kWidth), "invalid geometry preact");
+  const c10::cuda::CUDAGuard guard(preact.device());
+  auto grad_contig = grad_hidden.contiguous();
+  const int64_t rows = preact.size(0);
+  TORCH_CHECK(aligned_fp32_2d(grad_contig, kWidth) && grad_contig.size(0) == rows,
+              "invalid geometry grad_hidden");
+  float4* dp_init_ptr = nullptr;
+  if (dp_init_all.defined() && dp_init_all.numel() > 0) {
+    TORCH_CHECK(aligned_fp32_2d(dp_init_all, kStackedWidth) && dp_init_all.size(0) == rows &&
+                dp_init_all.device() == preact.device(),
+                "invalid dp_init_all buffer");
+    dp_init_ptr = reinterpret_cast<float4*>(dp_init_all.data_ptr<float>());
+  }
+  auto dp_msg = at::empty_like(preact);
+  if (rows == 0) return dp_msg;
+  const int total_vecs = static_cast<int>(rows * kVecPerRow);
+  constexpr int kThreads = 256;
+  const int blocks = (total_vecs + kThreads - 1) / kThreads;
+  const auto stream = at::cuda::getCurrentCUDAStream(preact.get_device());
+  geometry_silu_bwd_scatter_only_kernel<<<blocks, kThreads, 0, stream>>>(
+      reinterpret_cast<const float4*>(grad_contig.const_data_ptr<float>()),
+      reinterpret_cast<const float4*>(preact.const_data_ptr<float>()),
+      static_cast<int>(block_idx),
+      total_vecs,
+      reinterpret_cast<float4*>(dp_msg.data_ptr<float>()),
+      dp_init_ptr);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return dp_msg;
+}
+
+void lt_fwd_out(
+    const at::Tensor& x,
+    const at::Tensor& w,
+    const c10::optional<at::Tensor>& bias_opt,
+    at::Tensor out) {
+  if (e113_lt::tf32_enabled() && e113_lt::lt_linear_fwd_out_impl(x, w, bias_opt, c10::nullopt, out)) {
+    return;
+  }
+  if (bias_opt.has_value() && bias_opt->defined()) {
+    at::addmm_out(out, *bias_opt, x, w.t());
+  } else {
+    at::mm_out(out, x, w.t());
+  }
+}
+
+at::Tensor lt_bwd_dx(const at::Tensor& dy, const at::Tensor& w) {
+  return e113_lt::lt_linear_bwd_dx(dy, w);
+}
+
+void lt_bwd_dw_out(const at::Tensor& dy, const at::Tensor& x, at::Tensor dw_out) {
+  if (e113_lt::tf32_enabled() && e113_lt::lt_linear_bwd_dw_db_out_impl(dy, x, dw_out, nullptr)) {
+    return;
+  }
+  at::mm_out(dw_out, dy.t(), x);
+}
+
+std::tuple<at::Tensor, at::Tensor> lt_bwd_dw_db(const at::Tensor& dy, const at::Tensor& x) {
+  return e113_lt::lt_linear_bwd_dw_db(
+      dy, x, true, true, [](const at::Tensor& g) { return g.sum(0); });
+}
+
 }  // namespace
 
 TORCH_LIBRARY(e113_geometry_group, m) {
   m.def("add_silu_forward(Tensor p_init_all, int block_idx, Tensor p_msg) -> (Tensor, Tensor)");
   m.def("silu_backward_scatter_dbias(Tensor grad_hidden, Tensor preact, Tensor dp_init_all, int block_idx) -> (Tensor, Tensor)");
+  m.def("silu_backward_scatter_only(Tensor grad_hidden, Tensor preact, Tensor dp_init_all, int block_idx) -> Tensor");
+  m.def("lt_fwd_out(Tensor x, Tensor w, Tensor? bias, Tensor(a!) out) -> ()");
+  m.def("lt_bwd_dx(Tensor dy, Tensor w) -> Tensor");
+  m.def("lt_bwd_dw_out(Tensor dy, Tensor x, Tensor(a!) dw_out) -> ()");
+  m.def("lt_bwd_dw_db(Tensor dy, Tensor x) -> (Tensor, Tensor)");
 }
 
 TORCH_LIBRARY_IMPL(e113_geometry_group, CUDA, m) {
   m.impl("add_silu_forward", TORCH_FN(add_silu_forward));
   m.impl("silu_backward_scatter_dbias", TORCH_FN(silu_backward_scatter_dbias));
+  m.impl("silu_backward_scatter_only", TORCH_FN(silu_backward_scatter_only));
+  m.impl("lt_fwd_out", TORCH_FN(lt_fwd_out));
+  m.impl("lt_bwd_dx", TORCH_FN(lt_bwd_dx));
+  m.impl("lt_bwd_dw_out", TORCH_FN(lt_bwd_dw_out));
+  m.impl("lt_bwd_dw_db", TORCH_FN(lt_bwd_dw_db));
 }

@@ -272,10 +272,14 @@ def main() -> None:
     parser.add_argument("--steady-skip", type=int, default=120)
     parser.add_argument("--resume-existing", action="store_true", help="Resume an interrupted run in --output")
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--precision", choices=("fp32", "tf32"), default="fp32",
+                        help="CUDA precision policy ('fp32' strict IEEE FP32 or 'tf32' TensorFloat-32).")
+    parser.add_argument("--before", action="store_true",
+                        help="Disable custom kernels (Before Kernel baseline).")
     parser.add_argument("--stable-1p5x", action="store_true",
                         help="Enable the verified drift-free >=1.50x strict-FP32 NC recipe.")
     parser.add_argument("--unpadded", action="store_true",
-                        help="Enable the strict-FP32 SM120 unpadded NC recipe.")
+                        help="Enable the SM120 unpadded NC recipe.")
     parser.add_argument("--peak-window", type=str, default=None,
                         help="Optional step window (e.g. '50:160') for FIELDSENSE_E113_PEAK_WINDOW VRAM recording.")
     parser.add_argument("--rank-compute-telemetry", action="store_true",
@@ -293,6 +297,9 @@ def main() -> None:
 
     if not args.resume_existing and not args.check_only and output.exists():
         parser.error(f"Output directory already exists: {output}")
+
+    if args.before and (args.unpadded or args.stable_1p5x or args.kernel_trial):
+        parser.error("--before cannot be combined with --unpadded, --stable-1p5x, or --kernel-trial")
 
     selected_trials = list(args.kernel_trial)
     if args.unpadded:
@@ -336,7 +343,10 @@ def main() -> None:
     receipt = json.loads((layout_nc / "receipt.json").read_text())
 
     fast_nc = trial_env.get("E113_NC_FAST_RUNTIME_PRESET") == "1"
-    env = replay.environment("nc", source, phase_dir, layout_nc, fast_nc_preset=fast_nc)
+    env = replay.environment(
+        "nc", source, phase_dir, layout_nc,
+        fast_nc_preset=fast_nc, precision=args.precision, before=args.before,
+    )
     env.update(trial_env)
     if args.peak_window:
         env["FIELDSENSE_E113_PEAK_WINDOW"] = args.peak_window
@@ -345,6 +355,8 @@ def main() -> None:
 
     proof = {
         "schema": "e113-nc-verified-long-run-v1",
+        "precision": args.precision,
+        "before": bool(args.before),
         "output": str(output),
         "reference_run": str(ref_run),
         "layout_nc": str(layout_nc),
@@ -392,7 +404,7 @@ def main() -> None:
         "--nproc-per-node=8", "--max-restarts=0", "--no-python",
         "/bin/bash", str(HERE / "rank-exec.sh"),
         sys.executable, "-B", str(HERE / "timed_worker.py"),
-        "--precision", "fp32",
+        "--precision", args.precision,
         "--config", str(output / "nc.toml"),
         "--stop-after-steps", str(args.stop_step),
     ]
