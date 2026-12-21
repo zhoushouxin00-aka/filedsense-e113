@@ -29,6 +29,13 @@ def install():
             kwargs["bucket_cap_mb_list"] = [int(value) for value in bucket_list.split(",")]
         if gradient_views:
             kwargs["gradient_as_bucket_view"] = True
+            if "--config" in sys.argv:
+                cfg_p = Path(sys.argv[sys.argv.index("--config") + 1])
+                if cfg_p.is_file():
+                    with cfg_p.open("rb") as cfg_s:
+                        cfg_d = tomllib.load(cfg_s)
+                    if not cfg_d.get("model", {}).get("normalizer_online", True):
+                        kwargs["broadcast_buffers"] = False
         trainer.DistributedDataParallel = functools.partial(torch.nn.parallel.DistributedDataParallel, **kwargs)
 
     if defer:

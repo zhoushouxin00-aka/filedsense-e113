@@ -330,6 +330,30 @@ def install(trainer_module, *, frozen_buffer_guard=None):
         ):
             counters["fallbacks"] += 1
             return prior_verify_targets(self, prepared)
+        try:
+            from unpadded_csr_layout import lookup_graph_proof as _lookup_gp
+        except ImportError:
+            _lookup_gp = None
+        proof = _lookup_gp(raw) if _lookup_gp is not None else None
+        if proof is not None and raw_vers == (0,) * len(raw_vers):
+            _, _, _, _, verified_names, sig, _, _ = proof
+            cur_sig = []
+            ok = True
+            for domain, targets in _target_lists(raw):
+                if type(targets) is not dict:
+                    ok = False
+                    break
+                for name in sorted(targets):
+                    v = targets[name]
+                    if type(v) is not torch.Tensor or v.device.type != "cpu" or v._version != 0:
+                        ok = False
+                        break
+                    cur_sig.append((domain, name, tuple(v.shape), v.dtype))
+                if not ok:
+                    break
+            if ok and tuple(cur_sig) == sig:
+                counters["cpu_target_hits"] += 1
+                return list(verified_names)
         verified = []
         for domain, targets in _target_lists(raw):
             for name, value in targets.items():

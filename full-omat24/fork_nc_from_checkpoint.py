@@ -280,6 +280,8 @@ def main() -> None:
                         help="Enable the verified drift-free >=1.50x strict-FP32 NC recipe.")
     parser.add_argument("--unpadded", action="store_true",
                         help="Enable the SM120 unpadded NC recipe.")
+    parser.add_argument("--megakernel2", choices=replay.MEGAKERNEL2_MODES, default="none",
+                        help="Optional Megakernel #2 strategy ('none', 'tier1', 'tier2_bf16', 'flashffn').")
     parser.add_argument("--peak-window", type=str, default=None,
                         help="Optional step window (e.g. '50:160') for FIELDSENSE_E113_PEAK_WINDOW VRAM recording.")
     parser.add_argument("--rank-compute-telemetry", action="store_true",
@@ -300,6 +302,8 @@ def main() -> None:
 
     if args.before and (args.unpadded or args.stable_1p5x or args.kernel_trial):
         parser.error("--before cannot be combined with --unpadded, --stable-1p5x, or --kernel-trial")
+    if args.megakernel2 != "none" and (args.before or not args.unpadded or args.precision != "tf32"):
+        parser.error("--megakernel2 requires --unpadded --precision tf32 (and not --before)")
 
     selected_trials = list(args.kernel_trial)
     if args.unpadded:
@@ -324,6 +328,15 @@ def main() -> None:
 
     raw_manifest_src = ref_run / "data.json"
     manifest_data = json.loads(raw_manifest_src.read_text())
+    local_inv_root = os.environ.get("E113_LOCAL_INVENTORY_ROOT", "").strip()
+    if local_inv_root:
+        manifest_data = {
+            **manifest_data,
+            "canonical_inventory_root": manifest_data.get(
+                "canonical_inventory_root", manifest_data["inventory_root"]
+            ),
+            "inventory_root": str(Path(local_inv_root).resolve(strict=True)),
+        }
 
     phase_dir = output / "nc"
     target_manifest = output / "data.json"
@@ -348,6 +361,31 @@ def main() -> None:
         fast_nc_preset=fast_nc, precision=args.precision, before=args.before,
     )
     env.update(trial_env)
+    if args.megakernel2 != "none":
+        env["E113_MEGAKERNEL2_MODE"] = args.megakernel2
+        hp_val = os.environ.get("TORCH_NCCL_HIGH_PRIORITY", "1")
+        if hp_val == "0":
+            env.pop("TORCH_NCCL_HIGH_PRIORITY", None)
+        else:
+            env["TORCH_NCCL_HIGH_PRIORITY"] = hp_val
+        env["E113_DDP_GRAD_VIEWS"] = "1"
+        env["NCCL_MIN_NCHANNELS"] = os.environ.get("NCCL_MIN_NCHANNELS", "8")
+        env["E113_3CTA_BM_MODE"] = os.environ.get("E113_3CTA_BM_MODE", "2")
+        for opt_k in (
+            "E113_DDP_BUCKET_MB",
+            "E113_DDP_BUCKET_LIST_MB",
+            "E113_DDP_NCCL_AVG",
+            "E113_DDP_NO_COMM_HOOK",
+            "E113_DISABLE_FAST_COUNTS",
+            "E113_DISABLE_STEP_PREFETCH",
+            "E113_3CTA_BM_MODE",
+            "E113_W256_BM_MODE",
+            "NCCL_MAX_NCHANNELS",
+            "NCCL_ALGO",
+            "NCCL_PROTO",
+        ):
+            if opt_k in os.environ:
+                env[opt_k] = os.environ[opt_k]
     if args.peak_window:
         env["FIELDSENSE_E113_PEAK_WINDOW"] = args.peak_window
     if args.rank_compute_telemetry:
@@ -356,6 +394,7 @@ def main() -> None:
     proof = {
         "schema": "e113-nc-verified-long-run-v1",
         "precision": args.precision,
+        "megakernel2": args.megakernel2,
         "before": bool(args.before),
         "output": str(output),
         "reference_run": str(ref_run),
@@ -387,7 +426,10 @@ def main() -> None:
     else:
         output.mkdir(parents=True, exist_ok=False)
         phase_dir.mkdir(parents=True, exist_ok=False)
-        shutil.copy2(raw_manifest_src, target_manifest)
+        if local_inv_root:
+            handoff.write_json(target_manifest, manifest_data)
+        else:
+            shutil.copy2(raw_manifest_src, target_manifest)
         handoff.write_config(output / "nc.toml", config)
         if args.start_step > 0:
             target_fp = compute_target_data_fingerprint(output / "nc.toml", source)

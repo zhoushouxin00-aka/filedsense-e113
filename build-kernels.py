@@ -86,7 +86,9 @@ NC = (
     Extension(
         "e113_geometry_group", CAPTURES / "nc-geometry-group-sm120.so",
         (KERNELS / "geometry_group" / "geometry_group.cu",),
-        EXACT_FLAGS,
+        (*EXACT_FLAGS, "--expt-relaxed-constexpr"),
+        ("-O3",),
+        (CUTLASS_INCLUDE,),
         ldflags=("-lcublasLt",),
     ),
     Extension(
@@ -102,7 +104,9 @@ NC = (
     Extension(
         "e113_unpadded_nc", CAPTURES / "nc-unpadded-attention-sm120.so",
         (KERNELS / "unpadded_attention" / "unpadded_nc_attention.cu",),
-        CUDA_FLAGS,
+        (*CUDA_FLAGS, "--expt-relaxed-constexpr"),
+        ("-O3",),
+        (CUTLASS_INCLUDE,),
         ldflags=("-lcublasLt",),
     ),
 )
@@ -167,7 +171,9 @@ C = (
         "e113_unpadded_c",
         CAPTURES / "c-unpadded-attention-sm120.so",
         (KERNELS / "unpadded_attention" / "unpadded_c_attention.cu",),
-        CUDA_FLAGS,
+        (*CUDA_FLAGS, "--expt-relaxed-constexpr"),
+        ("-O3",),
+        (CUTLASS_INCLUDE,),
         ldflags=("-lcublasLt",),
     ),
 )
@@ -248,9 +254,16 @@ def main():
     parser.add_argument("phase", choices=("all", "nc", "c", "cupti"),
                         nargs="?", default="all")
     parser.add_argument("--check", action="store_true", help="check the selected libraries without rebuilding")
+    parser.add_argument("--only", action="append", default=[], help="build only the named extension(s)")
     parser.add_argument("--verbose", action="store_true", help="print the native extension compiler commands")
     options = parser.parse_args()
     extensions = {"all": NC + C, "nc": NC, "c": C, "cupti": ()}[options.phase]
+    if options.only:
+        wanted = set(options.only)
+        unknown = wanted - {ext.name for ext in extensions}
+        if unknown:
+            parser.error(f"Unknown extension(s) for phase {options.phase}: {sorted(unknown)}")
+        extensions = tuple(ext for ext in extensions if ext.name in wanted)
     if not options.check:
         toolkit = Path(os.environ.setdefault("CUDA_HOME", "/usr/local/cuda-12.8")).resolve(strict=True)
         if extensions and os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "12.0") != "12.0":
@@ -258,10 +271,11 @@ def main():
         temporary_directory = OBJECTS / "tmp"
         temporary_directory.mkdir(parents=True, exist_ok=True)
         os.environ.setdefault("TMPDIR", str(temporary_directory))
-        build_collector(toolkit)
+        if not options.only:
+            build_collector(toolkit)
         if extensions:
             build_extensions(extensions, options.verbose)
-    check_libraries([COLLECTOR, *(extension.destination for extension in extensions)])
+    check_libraries(([COLLECTOR] if not options.only else []) + [extension.destination for extension in extensions])
 
 
 if __name__ == "__main__":

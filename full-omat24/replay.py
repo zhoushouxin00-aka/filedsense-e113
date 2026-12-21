@@ -110,6 +110,7 @@ STABLE_1P5X_NC_TRIALS = (
 )
 UNPADDED_NC_TRIALS = (*STABLE_1P5X_NC_TRIALS, "nc-unpadded-attention")
 UNPADDED_C_TRIALS = (*STABLE_700MS_C_TRIALS, "c-unpadded-attention")
+MEGAKERNEL2_MODES = ("none", "tier1", "tier2", "tier2_bf16", "flashffn")
 
 sys.path[:0] = [str(HARNESS), str(PLANS)]
 from full_epoch import validate_pilot_window, wave_layout
@@ -404,8 +405,12 @@ def main():
                         help="CUDA precision policy ('fp32' strict IEEE FP32 or 'tf32' TensorFloat-32).")
     parser.add_argument("--before", action="store_true",
                         help="Disable custom kernels (Before Kernel baseline).")
+    parser.add_argument("--megakernel2", choices=MEGAKERNEL2_MODES, default="none",
+                        help="Optional Megakernel #2 strategy ('none', 'tier1', 'tier2_bf16', 'flashffn').")
     parser.add_argument("--kernel-trial", action="append", choices=tuple(TRIAL_FLAGS), default=[])
     args = parser.parse_args()
+    if args.megakernel2 != "none" and (args.before or not args.unpadded or args.precision != "tf32"):
+        parser.error("--megakernel2 requires --unpadded --precision tf32 (and not --before)")
     if (args.pilot_phase is None) != (args.pilot_steps is None) or (
         args.pilot_steps is not None and args.pilot_steps < 1
     ):
@@ -450,6 +455,32 @@ def main():
         if phase not in trial_env:
             parser.error(f"{trial} requires the {phase} phase")
         trial_env[phase][key] = phase if key == COLD_BUCKET_DISPATCH else "1"
+    if args.megakernel2 != "none":
+        for phase in phases:
+            trial_env[phase]["E113_MEGAKERNEL2_MODE"] = args.megakernel2
+            hp_val = os.environ.get("TORCH_NCCL_HIGH_PRIORITY", "1")
+            if hp_val != "0":
+                trial_env[phase]["TORCH_NCCL_HIGH_PRIORITY"] = hp_val
+            trial_env[phase]["E113_DDP_GRAD_VIEWS"] = "1"
+            trial_env[phase]["NCCL_MIN_NCHANNELS"] = os.environ.get("NCCL_MIN_NCHANNELS", "8")
+            trial_env[phase]["E113_3CTA_BM_MODE"] = os.environ.get("E113_3CTA_BM_MODE", "2")
+            bkt_list = os.environ.get("E113_DDP_BUCKET_LIST_MB", "")
+            if bkt_list and bkt_list != "default":
+                trial_env[phase]["E113_DDP_BUCKET_LIST_MB"] = bkt_list
+            for opt_k in (
+                "E113_DDP_BUCKET_MB",
+                "E113_DDP_NCCL_AVG",
+                "E113_DDP_NO_COMM_HOOK",
+                "E113_DISABLE_FAST_COUNTS",
+                "E113_DISABLE_STEP_PREFETCH",
+                "E113_3CTA_BM_MODE",
+                "E113_W256_BM_MODE",
+                "NCCL_MAX_NCHANNELS",
+                "NCCL_ALGO",
+                "NCCL_PROTO",
+            ):
+                if opt_k in os.environ:
+                    trial_env[phase][opt_k] = os.environ[opt_k]
     if any(trial_env.values()) and args.output is None and not (args.stable_1p5x or args.unpadded):
         parser.error("Kernel trials require --output")
     source_first_step = args.pilot_source_first_step or 1

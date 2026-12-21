@@ -1,5 +1,6 @@
 #include <ATen/ATen.h>
 #include <ATen/cuda/CUDAContext.h>
+#include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <torch/csrc/autograd/custom_function.h>
@@ -866,6 +867,192 @@ class CRmsInputSkipFwdNode : public torch::autograd::Function<CRmsInputSkipFwdNo
   }
 };
 
+inline void record_cur_stream(const at::Tensor& t) {
+  if (t.defined() && t.is_cuda() && t.storage().data_ptr().get() != nullptr) {
+    c10::cuda::CUDACachingAllocator::recordStream(
+        t.storage().data_ptr(), at::cuda::getCurrentCUDAStream(t.get_device()));
+  }
+}
+
+__global__ __launch_bounds__(128) void c_rms_inv_only_w256_kernel(
+    const float4* __restrict__ x4,
+    float* __restrict__ inv_rms,
+    int rows,
+    float eps) {
+  const int tx = threadIdx.x;
+  const int ty = threadIdx.y;
+  const int r = blockIdx.x * 4 + ty;
+  if (r >= rows) return;
+  const int64_t base = static_cast<int64_t>(r) * 64;
+  const float4 a = x4[base + tx];
+  const float4 b = x4[base + 32 + tx];
+  float sq = __fmaf_rn(a.x, a.x, __fmaf_rn(a.y, a.y, __fmaf_rn(a.z, a.z, __fmul_rn(a.w, a.w))));
+  sq = __fmaf_rn(b.x, b.x, __fmaf_rn(b.y, b.y, __fmaf_rn(b.z, b.z, __fmaf_rn(b.w, b.w, sq))));
+  #pragma unroll
+  for (int d = 16; d > 0; d >>= 1) {
+    sq = __fadd_rn(sq, __shfl_xor_sync(kFullMask, sq, d));
+  }
+  if (tx == 0) {
+    inv_rms[r] = rsqrtf(__fmaf_rn(sq, 1.0f / 256.0f, eps));
+  }
+}
+
+__global__ __launch_bounds__(256) void c_rms_inv_only_w1024_kernel(
+    const float4* __restrict__ x4,
+    float* __restrict__ inv_rms,
+    int rows,
+    float eps) {
+  __shared__ float sWarp[8];
+  const int tx = threadIdx.x;
+  const int r = blockIdx.x;
+  if (r >= rows) return;
+  const float4 a = x4[static_cast<int64_t>(r) * 256 + tx];
+  float sq = __fmaf_rn(a.x, a.x, __fmaf_rn(a.y, a.y, __fmaf_rn(a.z, a.z, __fmul_rn(a.w, a.w))));
+  #pragma unroll
+  for (int d = 16; d > 0; d >>= 1) {
+    sq = __fadd_rn(sq, __shfl_xor_sync(kFullMask, sq, d));
+  }
+  if ((tx & 31) == 0) sWarp[tx >> 5] = sq;
+  __syncthreads();
+  if (tx < 32) {
+    float v = (tx < 8) ? sWarp[tx] : 0.0f;
+    #pragma unroll
+    for (int d = 4; d > 0; d >>= 1) {
+      v = __fadd_rn(v, __shfl_xor_sync(kFullMask, v, d));
+    }
+    if (tx == 0) {
+      inv_rms[r] = rsqrtf(__fmaf_rn(v, 1.0f / 1024.0f, eps));
+    }
+  }
+}
+
+at::Tensor c_rms_inv_only_fwd(const at::Tensor& x, double eps) {
+  const int dev = x.get_device();
+  const c10::cuda::CUDAGuard guard(dev);
+  const int64_t rows = x.size(0);
+  const int64_t cols = x.size(-1);
+  auto inv = at::empty({rows}, x.options());
+  if (rows == 0) return inv;
+  cudaStream_t stream = at::cuda::getCurrentCUDAStream(dev).stream();
+  if (cols == 256) {
+    c_rms_inv_only_w256_kernel<<<static_cast<unsigned>((rows + 3) / 4), dim3(32, 4), 0, stream>>>(
+        reinterpret_cast<const float4*>(x.const_data_ptr<float>()),
+        inv.mutable_data_ptr<float>(),
+        static_cast<int>(rows),
+        static_cast<float>(eps));
+  } else {
+    TORCH_CHECK(cols == 1024, "c_rms_inv_only_fwd supports cols 256 or 1024");
+    c_rms_inv_only_w1024_kernel<<<static_cast<unsigned>(rows), 256, 0, stream>>>(
+        reinterpret_cast<const float4*>(x.const_data_ptr<float>()),
+        inv.mutable_data_ptr<float>(),
+        static_cast<int>(rows),
+        static_cast<float>(eps));
+  }
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+  return inv;
+}
+
+class CRmsInvOnlySkipFwdNode : public torch::autograd::Function<CRmsInvOnlySkipFwdNode> {
+ public:
+  static variable_list forward(
+      AutogradContext* ctx,
+      const at::Tensor& x,
+      const at::Tensor& weight,
+      double eps) {
+    ctx->set_materialize_grads(false);
+    auto inv_rms = c_rms_inv_only_fwd(x, eps);
+    auto normed_token = x.view_as(x);
+    auto x_skip = x.view_as(x);
+    auto x_b1 = x.view_as(x);
+    ctx->save_for_backward({x_b1, weight, inv_rms});
+    return {normed_token, inv_rms, x_skip, x_b1};
+  }
+
+  static variable_list backward(AutogradContext* ctx, variable_list grads) {
+    const auto& upstream = grads[0];
+    const auto& inv_rms_grad = grads[1];
+    const auto& d_skip = grads[2];
+    const auto& gx_b2 = grads[3];
+    if (!upstream.defined() && !inv_rms_grad.defined() && !d_skip.defined() && !gx_b2.defined()) {
+      return variable_list(3);
+    }
+    record_cur_stream(upstream);
+    record_cur_stream(inv_rms_grad);
+    record_cur_stream(d_skip);
+    record_cur_stream(gx_b2);
+    const auto s = ctx->get_saved_variables();
+    const auto& x = s[0];
+    const auto& weight = s[1];
+    const auto& inv_rms = s[2];
+    record_cur_stream(x);
+    record_cur_stream(weight);
+    record_cur_stream(inv_rms);
+    const bool nx = ctx->needs_input_grad(0);
+    const bool nw = ctx->needs_input_grad(1);
+
+    if (!at::GradMode::is_enabled()) {
+      if (!upstream.defined() && !inv_rms_grad.defined()) {
+        at::Tensor gx;
+        if (nx) {
+          if (d_skip.defined() && gx_b2.defined()) gx = d_skip + gx_b2;
+          else if (d_skip.defined()) gx = d_skip;
+          else gx = gx_b2;
+        }
+        return {gx, at::Tensor(), at::Tensor()};
+      }
+      const bool has_up = upstream.defined();
+      const bool has_stat = inv_rms_grad.defined();
+      const bool has_s1 = d_skip.defined();
+      const bool has_s2 = gx_b2.defined();
+      at::Tensor up_c = has_up ? prep_aligned16(upstream) : at::Tensor();
+      at::Tensor inv_g_c = has_stat ? inv_rms_grad.contiguous() : at::Tensor();
+      at::Tensor s1_c = has_s1 ? prep_aligned16(d_skip) : at::Tensor();
+      at::Tensor s2_c = has_s2 ? prep_aligned16(gx_b2) : at::Tensor();
+      auto [gx, gw] = terminal_vjp_impl(
+          x, weight, inv_rms, up_c, has_up, inv_g_c, has_stat,
+          s1_c, has_s1, s2_c, has_s2, nx, nw);
+      return {gx, gw, at::Tensor()};
+    }
+
+    at::Tensor gx, gw;
+    if (upstream.defined()) {
+      auto up_c = prep_aligned16(upstream);
+      if (nx) {
+        if (d_skip.defined()) {
+          gx = CRmsInputSkipB1Node::apply(x, weight, up_c, inv_rms, prep_aligned16(d_skip));
+        } else {
+          gx = CRmsInputB1Node::apply(x, weight, up_c, inv_rms);
+        }
+      }
+      if (nw && !g_c_rms_in_force_grad_b1.load(std::memory_order_relaxed)) {
+        const int64_t width = x.size(-1);
+        gw = (up_c.reshape({-1, width}) * (x.reshape({-1, width}) * inv_rms.reshape({-1, 1}))).sum(0);
+      }
+    } else if (nx && d_skip.defined()) {
+      gx = d_skip;
+    }
+    if (nx && inv_rms_grad.defined()) {
+      const int64_t width = x.size(-1);
+      auto scale = inv_rms.reshape({-1, 1});
+      auto sd = inv_rms_grad.reshape({-1, 1});
+      auto fs = (-((x.reshape({-1, width}) * scale.pow(3)) / static_cast<double>(width)) * sd).reshape_as(x);
+      gx = gx.defined() ? (gx + fs) : fs;
+    }
+    if (nx && gx_b2.defined()) {
+      gx = gx.defined() ? (gx + gx_b2) : gx_b2;
+    }
+    return {gx, gw, at::Tensor()};
+  }
+};
+
+std::tuple<at::Tensor, at::Tensor, at::Tensor> rms_inv_only_skip_autograd_cuda(
+    const at::Tensor& x,
+    const at::Tensor& weight,
+    double eps) {
+  auto outs = CRmsInvOnlySkipFwdNode::apply(x, weight, eps);
+  return {outs[0], outs[1].detach(), outs[2]};
+}
+
 at::Tensor rms_input_autograd_cuda(
     const at::Tensor& x,
     const at::Tensor& weight,
@@ -889,6 +1076,7 @@ TORCH_LIBRARY(e113_c_rms_input_exact, m) {
   m.def("terminal_vjp(Tensor x, Tensor weight, Tensor inv_rms, Tensor upstream, bool has_upstream, Tensor inv_rms_grad, bool needs_x, bool needs_weight) -> (Tensor, Tensor)");
   m.def("rms_input_autograd(Tensor x, Tensor weight, float eps) -> Tensor");
   m.def("rms_input_skip_autograd(Tensor x, Tensor weight, float eps) -> (Tensor, Tensor)");
+  m.def("rms_inv_only_skip_autograd(Tensor x, Tensor weight, float eps) -> (Tensor, Tensor, Tensor)");
   m.def("set_in_force_grad_b1(bool active) -> ()");
 }
 
@@ -901,5 +1089,6 @@ TORCH_LIBRARY_IMPL(e113_c_rms_input_exact, CUDA, m) {
 TORCH_LIBRARY_IMPL(e113_c_rms_input_exact, CompositeImplicitAutograd, m) {
   m.impl("rms_input_autograd", TORCH_FN(rms_input_autograd_cuda));
   m.impl("rms_input_skip_autograd", TORCH_FN(rms_input_skip_autograd_cuda));
+  m.impl("rms_inv_only_skip_autograd", TORCH_FN(rms_inv_only_skip_autograd_cuda));
   m.impl("set_in_force_grad_b1", TORCH_FN(set_in_force_grad_b1));
 }

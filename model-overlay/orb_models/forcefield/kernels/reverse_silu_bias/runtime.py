@@ -169,6 +169,77 @@ class _Route:
         self.forward_counts["f_accepted"] += 1
         return fast_linear(hidden, final.weight, final.bias)
 
+    def call_residual(self, reverse, value, residual):
+        if (
+            torch.backends.cuda.matmul.allow_tf32
+            and hasattr(torch.ops.e113_unpadded_nc, "get_megakernel2_mode")
+            and torch.ops.e113_unpadded_nc.get_megakernel2_mode() >= 1
+            and hasattr(torch.ops.e113_unpadded_nc, "nc_reverse_mlp_residual_tf32_autograd")
+            and type(residual) is torch.Tensor
+            and residual.device == value.device
+            and residual.dtype == torch.float32
+            and residual.ndim == 2
+            and residual.shape == (value.shape[0], 256)
+            and residual.is_contiguous()
+            and not _unsafe_tensor(residual)
+            and (residual.data_ptr() & 15) == 0
+        ):
+            mlp = reverse.mlp
+            if (
+                type(reverse) is self.reverse_type
+                and reverse.training
+                and self._module_matches(mlp, nn.Sequential)
+                and torch.is_grad_enabled()
+                and not torch.is_inference_mode_enabled()
+                and type(value) is torch.Tensor
+                and value.is_cuda
+                and value.ndim == 2
+                and value.shape[1] == _WIDTH
+                and 1024 <= value.shape[0] <= 524288
+                and not torch.is_autocast_enabled("cuda")
+                and torch.get_float32_matmul_precision() in ("high", "highest")
+                and not (
+                    torch.compiler.is_compiling()
+                    or torch.autograd.forward_ad._current_level >= 0
+                    or torch._C._are_functorch_transforms_active()
+                    or torch._C._len_torch_function_stack()
+                    or is_in_torch_dispatch_mode()
+                    or torch.autograd.graph._allow_mutation_on_saved_tensors_enabled
+                    or torch._C._autograd._top_saved_tensors_default_hooks(False) is not None
+                    or _hooks_active(reverse)
+                    or any(getattr(module_hooks, key, None) for key in _GLOBAL_HOOKS)
+                )
+                and torch.cuda.current_device() == value.device.index
+                and _device_supported(value.device)
+                and not torch.cuda.is_current_stream_capturing()
+                and len(mlp) == 3
+                and F.linear is torch._C._nn.linear
+                and F.silu is self.native_silu
+            ):
+                first, activation, final = mlp
+                if (
+                    self._module_matches(first, nn.Linear)
+                    and self._module_matches(activation, nn.SiLU)
+                    and self._module_matches(final, nn.Linear)
+                    and not activation.inplace
+                    and (first.in_features, first.out_features, final.in_features, final.out_features)
+                    == (_WIDTH, _WIDTH, _WIDTH, 256)
+                ):
+                    parameters = first.weight, first.bias, final.weight, final.bias
+                    shapes = (_WIDTH, _WIDTH), (_WIDTH,), (256, _WIDTH), (256,)
+                    if all(
+                        type(item) is nn.Parameter and item.is_leaf and tuple(item.shape) == shape
+                        for item, shape in zip(parameters, shapes, strict=True)
+                    ) and not any(
+                        _unsafe_tensor(item) or not _dense_owned_fp32(item, value.device)
+                        for item in (value, *parameters)
+                    ):
+                        self.forward_counts["f_accepted"] += 1
+                        return torch.ops.e113_unpadded_nc.nc_reverse_mlp_residual_tf32_autograd(
+                            value, first.weight, first.bias, final.weight, final.bias, residual
+                        )
+        return residual + self(reverse, value)
+
     def snapshot(self):
         native = dict(zip(_NATIVE_COUNTS, self.operators.counts(), strict=True))
         misses = sum(value for key, value in self.forward_counts.items() if key.startswith("f_fallback_"))

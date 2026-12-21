@@ -129,7 +129,7 @@ def _add_operator_sites(tree):
 
 def _install_reverse_neighborhood(recipe, *, pair_nc=False, pair_forward_nc=False, affine_large_nc=False,
                                   raw_pair_nc=False, strict_pair=False, exact_order_paired_input_vjp=False,
-                                  mlp_update=None, mlp_residual=None):
+                                  mlp_update=None, mlp_residual=None, full_fusion=None, prep_ln=None):
     from .reverse_neighborhood_op import prepare_reverse
     from .shape_routes import record
 
@@ -193,6 +193,10 @@ def _install_reverse_neighborhood(recipe, *, pair_nc=False, pair_forward_nc=Fals
             if pair_nc:
                 record("nc_reverse_pair", "F", "delegated", "missing_cutoff", (edges, baseline, reverse, valid))
             return original(self, baseline, edges, reverse, valid)
+        if full_fusion is not None:
+            fused_out = full_fusion(self, baseline, edges, reverse, valid, cutoff, verified=verified(reverse, valid))
+            if fused_out is not None:
+                return fused_out
         plan = None
         if (pair_nc and self.training and type(self.norm) is torch.nn.LayerNorm
                 and self.norm.normalized_shape == (512,)):
@@ -206,15 +210,23 @@ def _install_reverse_neighborhood(recipe, *, pair_nc=False, pair_forward_nc=Fals
             record("nc_reverse_pair", "F", "custom_graph" if selected else "delegated",
                    implementation if selected else "paired_runtime_guard", (edges, baseline, cutoff, reverse, valid))
         else:
-            if pair_nc:
-                record("nc_reverse_pair", "F", "delegated", "no_live_pair_plan", (edges, baseline, cutoff, reverse, valid))
-            if raw_reverse is not None:
-                raw_reverse.miss("no_live_pair_plan")
-            for operation in reverse_options.values():
-                operation.miss("no_live_pair_plan")
-            packed, residual = prepare_reverse(edges, baseline, cutoff, reverse, valid,
-                                               verified=verified(reverse, valid))
-            normalized = self.norm(packed) if exact_norm is None else exact_norm(self.norm, packed)
+            prep_ln_out = (
+                prep_ln(self, baseline, edges, reverse, valid, cutoff, verified=verified(reverse, valid))
+                if prep_ln is not None
+                else None
+            )
+            if prep_ln_out is not None:
+                normalized, residual = prep_ln_out
+            else:
+                if pair_nc:
+                    record("nc_reverse_pair", "F", "delegated", "no_live_pair_plan", (edges, baseline, cutoff, reverse, valid))
+                if raw_reverse is not None:
+                    raw_reverse.miss("no_live_pair_plan")
+                for operation in reverse_options.values():
+                    operation.miss("no_live_pair_plan")
+                packed, residual = prepare_reverse(edges, baseline, cutoff, reverse, valid,
+                                                   verified=verified(reverse, valid))
+                normalized = self.norm(packed) if exact_norm is None else exact_norm(self.norm, packed)
         if mlp_residual is not None:
             return mlp_residual(self, normalized, residual)
         update = self.mlp(normalized) if mlp_update is None else mlp_update(self, normalized)
@@ -250,7 +262,18 @@ def install(trainer_module, mode):
             _install_gate(FeedForward.forward, make(FeedForward, library, report=True),
                           owns_projection=True, fast_w_out=fast_w_out)
         else:
-            _install_gate(FeedForward.forward, ffn_gate)
+            mk2_mode_str = os.environ.get("E113_MEGAKERNEL2_MODE", "none").strip().lower()
+            if mk2_mode_str not in ("", "none", "tier1") and os.getenv("E113_NC_TRY_RMS_NORM_COLUMNS") == "1":
+                from .rms_norm_columns.nc_fused_b1 import fast_linear_module
+
+                _install_gate(
+                    FeedForward.forward,
+                    lambda ffn, x: ffn_gate(fast_linear_module(ffn.w_in, x), ffn.standard_swiglu),
+                    owns_projection=True,
+                    fast_w_out=fast_linear_module,
+                )
+            else:
+                _install_gate(FeedForward.forward, ffn_gate)
 
         reverse_mlp = None
         if os.getenv("E113_NC_TRY_REVERSE_SILU_BIAS") == "1":
@@ -260,12 +283,19 @@ def install(trainer_module, mode):
             rev_ops = load_reverse_silu_bias(rev_lib, phase="nc", owned=True)
             reverse_mlp = make_reverse_silu_bias(recipe.ReverseFusion, rev_ops, report=True)
 
+        nc_rev_full = None
+        if os.getenv("E113_NC_TRY_UNPADDED_ATTENTION") == "1":
+            from .unpadded_attention.unpadded_nc_attention import nc_reverse_fusion_full_mk2
+
+            nc_rev_full = nc_reverse_fusion_full_mk2
         fast_reverse_vjp = os.getenv("E113_NC_TRY_REVERSE_PAIR_EXACT_FAST_VJP") == "1"
         _install_reverse_neighborhood(recipe, pair_nc=True, pair_forward_nc=True,
                                       affine_large_nc=True, raw_pair_nc=True,
                                       strict_pair=fast_reverse_vjp or os.getenv("E113_NC_TRY_REVERSE_PAIR_EXACT") == "1",
                                       exact_order_paired_input_vjp=fast_reverse_vjp,
-                                      mlp_update=reverse_mlp)
+                                      mlp_update=reverse_mlp,
+                                      mlp_residual=(reverse_mlp.call_residual if reverse_mlp is not None else None),
+                                      full_fusion=nc_rev_full)
 
         from .bucket_ragged import install as install_ragged
         from .final_edge_tail.install import install as install_final_edge_tail
@@ -293,6 +323,10 @@ def install(trainer_module, mode):
             install_rms_norm_columns(rms_col_lib, phase="nc")
         if os.getenv("E113_NC_TRY_UNPADDED_ATTENTION") != "1":
             install_qkv_unbind("nc", report=bool(os.environ.get("E113_OTHER_AUDIT_DIR")))
+        else:
+            from .unpadded_attention.unpadded_nc_attention import ensure_nc_unpadded_loaded
+
+            ensure_nc_unpadded_loaded()
         use_geometry_group = os.getenv("E113_NC_TRY_GEOMETRY_GROUP") == "1"
         install_final_edge_tail(trainer_module, report=True, center=True,
                                 shape_sites=shape_sites and not use_geometry_group)
@@ -344,11 +378,24 @@ def install(trainer_module, mode):
         install_terminal_affine(captures / "c-reverse-norm-terminal-affine-r88.so",
                                 affine_library=affine_library, report=True)
     c_rev_mlp_residual = None
+    c_rev_full_fusion = None
+    c_rev_prep_ln = None
     if os.getenv("E113_TRY_C_UNPADDED_ATTENTION") == "1":
-        from .unpadded_attention.c_fast_blocks import c_reverse_mlp_residual
+        from .unpadded_attention.c_fast_blocks import (
+            c_reverse_fusion_full_mk2,
+            c_reverse_mlp_residual,
+            c_reverse_prep_ln_mk2,
+        )
 
         c_rev_mlp_residual = c_reverse_mlp_residual
-    _install_reverse_neighborhood(recipe, mlp_residual=c_rev_mlp_residual)
+        c_rev_full_fusion = c_reverse_fusion_full_mk2
+        c_rev_prep_ln = c_reverse_prep_ln_mk2
+    _install_reverse_neighborhood(
+        recipe,
+        mlp_residual=c_rev_mlp_residual,
+        full_fusion=c_rev_full_fusion,
+        prep_ln=c_rev_prep_ln,
+    )
     if os.getenv("E113_TRY_C_FINAL_EDGE_CENTER") == "1":
         from .final_edge_tail.install import install as install_final_edge_tail
 

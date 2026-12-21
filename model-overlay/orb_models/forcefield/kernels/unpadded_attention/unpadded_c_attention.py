@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import torch
 import torch.nn.functional as F
@@ -9,6 +10,7 @@ from torch.nn.modules import module as module_hooks
 
 _FP32_EPS = float(torch.finfo(torch.float32).eps)
 _LOADED = False
+_MK2_MODES = {"none": 0, "tier1": 1, "tier2": 2, "tier2_bf16": 2, "flashffn": 3}
 _LIB_PATH = (
     Path(__file__).resolve().parents[5]
     / "other-optimization"
@@ -17,15 +19,25 @@ _LIB_PATH = (
 )
 
 
+def _sync_c_mk2_mode() -> None:
+    if hasattr(torch.ops.e113_unpadded_c, "set_megakernel2_mode"):
+        mk2_str = os.environ.get("E113_MEGAKERNEL2_MODE", "none").strip().lower() or "none"
+        if mk2_str not in _MK2_MODES:
+            raise ValueError(f"Unsupported E113_MEGAKERNEL2_MODE={mk2_str!r}")
+        torch.ops.e113_unpadded_c.set_megakernel2_mode(_MK2_MODES[mk2_str])
+
+
 def ensure_c_unpadded_loaded() -> bool:
     global _LOADED
     if _LOADED:
         return True
     if hasattr(torch.ops.e113_unpadded_c, "c_attn_fwd"):
+        _sync_c_mk2_mode()
         _LOADED = True
         return True
     if _LIB_PATH.is_file():
         torch.ops.load_library(str(_LIB_PATH))
+        _sync_c_mk2_mode()
         _LOADED = True
         return True
     return False
@@ -81,6 +93,8 @@ def c_linear_weight_bias(x: torch.Tensor, w: torch.Tensor, b: torch.Tensor | Non
 
 
 def c_linear_exact(x: torch.Tensor, linear: torch.nn.Linear) -> torch.Tensor:
+    if getattr(linear, "_e113_strict_fp32_linear", False):
+        return linear(x)
     return c_linear_weight_bias(x, linear.weight, linear.bias)
 
 
@@ -213,39 +227,179 @@ def run_unpadded_c_local_attention(
     edges_c = edges.contiguous()
     eps = _FP32_EPS if local_attention.norm.eps is None else float(local_attention.norm.eps)
 
-    nodes_256, nodes_link = c_linear_from_skip(nodes_c, local_attention.contraction)
-    nodes_256 = nodes_256.contiguous()
-    x_norm, edges_link = torch.ops.e113_unpadded_c.c_rms_join_autograd(
-        nodes_256, edges_c, local_attention.norm.weight, eps
-    )
-
-    if center_only:
-        n_nodes = csr_meta.n_nodes
-        w_qkv = block.input_linear.weight
-        b_qkv = block.input_linear.bias
-        q_nodes = c_linear_weight_bias(
-            x_norm.narrow(0, 0, n_nodes),
-            w_qkv.narrow(0, 0, 256),
-            None if b_qkv is None else b_qkv.narrow(0, 0, 256),
-        ).contiguous()
-        kv_all = c_linear_weight_bias(
-            x_norm,
-            w_qkv.narrow(0, 256, 512),
-            None if b_qkv is None else b_qkv.narrow(0, 256, 512),
-        ).contiguous()
-        context_nodes = torch.ops.e113_unpadded_c.c_attn_1q_autograd(
-            q_nodes,
-            kv_all,
+    if (
+        not center_only
+        and torch.backends.cuda.matmul.allow_tf32
+        and hasattr(torch.ops.e113_unpadded_c, "get_megakernel2_mode")
+        and torch.ops.e113_unpadded_c.get_megakernel2_mode() == 1
+        and hasattr(torch.ops.e113_unpadded_c, "c_local_attention_tier1_autograd")
+        and not any(
+            getattr(m, "_e113_strict_fp32_linear", False)
+            for m in (
+                local_attention.contraction,
+                block.input_linear,
+                block.output_linear,
+                local_attention.expansion,
+            )
+        )
+        and local_attention.contraction.bias is not None
+        and block.output_linear.bias is not None
+        and local_attention.expansion.bias is not None
+        and (nodes_c.data_ptr() & 15) == 0
+        and (edges_c.data_ptr() & 15) == 0
+        and _aligned_fp32_2d(local_attention.contraction.weight)
+        and _aligned_fp32_1d(local_attention.contraction.bias)
+        and _aligned_fp32_1d(local_attention.norm.weight)
+        and _aligned_fp32_weight_2d(block.input_linear.weight)
+        and (block.input_linear.bias is None or _aligned_fp32_1d(block.input_linear.bias))
+        and block.output_linear.weight.shape == (256, 256)
+        and _aligned_fp32_2d(block.output_linear.weight)
+        and _aligned_fp32_1d(block.output_linear.bias)
+        and local_attention.expansion.weight.shape == (1024, 256)
+        and _aligned_fp32_2d(local_attention.expansion.weight)
+        and _aligned_fp32_1d(local_attention.expansion.bias)
+    ):
+        return torch.ops.e113_unpadded_c.c_local_attention_tier1_autograd(
+            nodes_c,
+            edges_c,
             csr_meta.log_cutoff,
+            local_attention.contraction.weight,
+            local_attention.contraction.bias,
+            local_attention.norm.weight,
+            block.input_linear.weight,
+            block.input_linear.bias,
+            block.output_linear.weight,
+            block.output_linear.bias,
+            local_attention.expansion.weight,
+            local_attention.expansion.bias,
             csr_meta.row_ptr,
             csr_meta.csr_edges,
             csr_meta.center_order,
+            csr_meta.n_nodes,
             csr_meta.n_edges,
+            csr_meta.n_gt128,
+            csr_meta.n_gt64,
+            csr_meta.n_gt32,
+            csr_meta.max_len,
+            csr_meta.max_len_gt64,
+            eps,
         )
-        nd = c_linear_exact(context_nodes, block.output_linear)
-        return c_linear_bias_residual(nd, local_attention.expansion, nodes_link), edges
 
-    qkv = c_linear_exact(x_norm, block.input_linear).contiguous()
+    nodes_256, nodes_link = c_linear_from_skip(nodes_c, local_attention.contraction)
+    nodes_256 = nodes_256.contiguous()
+
+    use_tier1 = (
+        torch.backends.cuda.matmul.allow_tf32
+        and hasattr(torch.ops.e113_unpadded_c, "get_megakernel2_mode")
+        and torch.ops.e113_unpadded_c.get_megakernel2_mode() == 1
+        and hasattr(torch.ops.e113_unpadded_c, "c_rms_inv_join_autograd")
+        and not getattr(block.input_linear, "_e113_strict_fp32_linear", False)
+        and (nodes_256.data_ptr() & 15) == 0
+        and (edges_c.data_ptr() & 15) == 0
+        and _aligned_fp32_1d(local_attention.norm.weight)
+        and _aligned_fp32_weight_2d(block.input_linear.weight)
+        and (block.input_linear.bias is None or _aligned_fp32_1d(block.input_linear.bias))
+    )
+
+    if use_tier1:
+        if center_only:
+            normed_token, inv_rms_det, edges_link = torch.ops.e113_unpadded_c.c_rms_inv_join_autograd(
+                nodes_256, edges_c, local_attention.norm.weight, eps
+            )
+            q_nodes, kv_all = torch.ops.e113_unpadded_c.c_qkv_1q_rms_join_tier1_autograd(
+                normed_token,
+                nodes_256.detach(),
+                edges_c.detach(),
+                inv_rms_det,
+                local_attention.norm.weight.detach(),
+                block.input_linear.weight,
+                block.input_linear.bias,
+            )
+            context_nodes = torch.ops.e113_unpadded_c.c_attn_1q_autograd(
+                q_nodes,
+                kv_all,
+                csr_meta.log_cutoff,
+                csr_meta.row_ptr,
+                csr_meta.csr_edges,
+                csr_meta.center_order,
+                csr_meta.n_edges,
+            )
+            nd = c_linear_exact(context_nodes, block.output_linear)
+            return c_linear_bias_residual(nd, local_attention.expansion, nodes_link), edges
+
+        if hasattr(torch.ops.e113_unpadded_c, "c_qkv_rms_join_full_tier1_autograd"):
+            qkv, edges_link, attn_slot = torch.ops.e113_unpadded_c.c_qkv_rms_join_full_tier1_autograd(
+                nodes_256,
+                edges_c,
+                local_attention.norm.weight,
+                block.input_linear.weight,
+                block.input_linear.bias,
+                eps,
+            )
+            context = torch.ops.e113_unpadded_c.c_attn_full_tier1_autograd(
+                qkv,
+                csr_meta.log_cutoff,
+                csr_meta.row_ptr,
+                csr_meta.csr_edges,
+                csr_meta.center_order,
+                csr_meta.n_nodes,
+                csr_meta.n_edges,
+                csr_meta.n_gt128,
+                csr_meta.n_gt64,
+                csr_meta.n_gt32,
+                csr_meta.max_len,
+                csr_meta.max_len_gt64,
+                attn_slot,
+            )
+            nd, edges_next = c_linear_split_edge_residual(
+                context, block.output_linear, edges_link, csr_meta.n_nodes
+            )
+            return c_linear_bias_residual(nd, local_attention.expansion, nodes_link), edges_next
+
+        normed_token, inv_rms_det, edges_link = torch.ops.e113_unpadded_c.c_rms_inv_join_autograd(
+            nodes_256, edges_c, local_attention.norm.weight, eps
+        )
+        qkv = torch.ops.e113_unpadded_c.c_qkv_rms_join_tier1_autograd(
+            normed_token,
+            nodes_256.detach(),
+            edges_c.detach(),
+            inv_rms_det,
+            local_attention.norm.weight.detach(),
+            block.input_linear.weight,
+            block.input_linear.bias,
+        )
+    else:
+        x_norm, edges_link = torch.ops.e113_unpadded_c.c_rms_join_autograd(
+            nodes_256, edges_c, local_attention.norm.weight, eps
+        )
+
+        if center_only:
+            n_nodes = csr_meta.n_nodes
+            w_qkv = block.input_linear.weight
+            b_qkv = block.input_linear.bias
+            q_nodes = c_linear_weight_bias(
+                x_norm.narrow(0, 0, n_nodes),
+                w_qkv.narrow(0, 0, 256),
+                None if b_qkv is None else b_qkv.narrow(0, 0, 256),
+            ).contiguous()
+            kv_all = c_linear_weight_bias(
+                x_norm,
+                w_qkv.narrow(0, 256, 512),
+                None if b_qkv is None else b_qkv.narrow(0, 256, 512),
+            ).contiguous()
+            context_nodes = torch.ops.e113_unpadded_c.c_attn_1q_autograd(
+                q_nodes,
+                kv_all,
+                csr_meta.log_cutoff,
+                csr_meta.row_ptr,
+                csr_meta.csr_edges,
+                csr_meta.center_order,
+                csr_meta.n_edges,
+            )
+            nd = c_linear_exact(context_nodes, block.output_linear)
+            return c_linear_bias_residual(nd, local_attention.expansion, nodes_link), edges
+
+        qkv = c_linear_exact(x_norm, block.input_linear).contiguous()
     context = torch.ops.e113_unpadded_c.c_attn_full_autograd(
         qkv,
         csr_meta.log_cutoff,

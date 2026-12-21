@@ -10,6 +10,9 @@ from weakref import WeakKeyDictionary
 import torch
 
 
+PRE_SYNC_HOOKS: list = []
+
+
 @dataclass
 class UpdateLane:
     stream: torch.cuda.Stream
@@ -80,6 +83,8 @@ def install(trainer_module, *, fused_adamw_ema: bool = False):
                     # All update work stays inside this optimizer step's wall
                     # interval, including when it outlasts the main-stream tail.
                     state.lane.finished.record(state.lane.stream)
+                    for hook in PRE_SYNC_HOOKS:
+                        hook(self)
                     state.lane.finished.synchronize()
                     counters["joined"] += 1
             finally:

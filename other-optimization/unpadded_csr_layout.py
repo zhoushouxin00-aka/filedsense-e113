@@ -63,10 +63,21 @@ class UnpaddedCSRMetadata:
 class PrefetchedCSRGraph(NamedTuple):
     graph: object
     layouts: tuple[HostCSRLayout | None, HostCSRLayout | None]
+    target_proof: tuple | None = None
 
     @property
     def system_id(self):
         return self.graph.system_id
+
+
+_ACTIVE_GRAPH_PROOFS: dict[int, tuple[object, tuple]] = {}
+
+
+def lookup_graph_proof(graph: object) -> tuple | None:
+    entry = _ACTIVE_GRAPH_PROOFS.get(id(graph))
+    if entry is not None and entry[0] is graph:
+        return entry[1]
+    return None
 
 
 def precompute_csr(endpoint: torch.Tensor, num_nodes: int) -> HostCSRLayout | None:
@@ -177,6 +188,65 @@ def materialize_csr(
     )
 
 
+def _precompute_worker_graph_proof(graph, n_nodes: int) -> tuple | None:
+    if os.environ.get("E113_MEGAKERNEL2_MODE", "none").strip().lower() != "tier1":
+        return None
+    st_dict = getattr(graph, "system_targets", None)
+    nt_dict = getattr(graph, "node_targets", None)
+    sf_dict = getattr(graph, "system_features", None)
+    n_node = getattr(graph, "n_node", None)
+    n_edge = getattr(graph, "n_edge", None)
+    if (
+        type(st_dict) is not dict
+        or type(nt_dict) is not dict
+        or type(n_node) is not torch.Tensor
+        or type(n_edge) is not torch.Tensor
+        or n_node.device.type != "cpu"
+        or n_edge.device.type != "cpu"
+    ):
+        return None
+    et = st_dict.get("energy")
+    ft = nt_dict.get("forces")
+    st = st_dict.get("stress")
+    if not all(
+        type(t) is torch.Tensor and t.device.type == "cpu" and t.layout == torch.strided
+        for t in (et, ft, st)
+    ):
+        return None
+    verified = []
+    sig = []
+    for domain, d in (("node", nt_dict), ("system", st_dict)):
+        for k in sorted(d):
+            v = d[k]
+            if type(v) is not torch.Tensor or v.device.type != "cpu" or v.layout != torch.strided:
+                return None
+            if bool(torch.isinf(v).any()):
+                return None
+            verified.append(f"{domain}:{k}")
+            sig.append((domain, k, tuple(v.shape), v.dtype))
+    ce = int((~torch.isnan(et)).sum())
+    cf = int((~torch.isnan(ft)).sum())
+    if st.shape[-2:] == (3, 3):
+        st_n = st.numel()
+        cs = int((~torch.isnan(st)).sum())
+    elif st.ndim == 2 and st.shape[-1] == 6:
+        st_n = st.shape[0] * 9
+        valid_s = ~torch.isnan(st)
+        cs = int(valid_s[:, :3].sum()) + 2 * int(valid_s[:, 3:].sum())
+    else:
+        return None
+    all_valid = (ce == et.numel()) and (cf == ft.numel()) and (cs == st_n)
+    has_nopbc = True
+    raw_cell = sf_dict.get("cell") if type(sf_dict) is dict else None
+    cell_sig = None
+    if type(raw_cell) is torch.Tensor and raw_cell.device.type == "cpu" and raw_cell.ndim == 3:
+        has_nopbc = bool(torch.any(torch.all(raw_cell == 0.0, dim=(1, 2))).item())
+        cell_sig = (tuple(raw_cell.shape), raw_cell.dtype)
+    cpu_info = (int(n_node.numel()), int(n_nodes), int(n_edge.sum().item()), has_nopbc)
+    meta_sig = (tuple(n_node.shape), n_node.dtype, tuple(n_edge.shape), n_edge.dtype, cell_sig)
+    return (ce, cf, cs, all_valid, tuple(verified), tuple(sig), cpu_info, meta_sig)
+
+
 def collate_csr_graphs(graphs):
     """Concatenate graphs identically to batch_graphs and precompute unpadded S/D CSR tables."""
     from orb_models.forcefield.base import batch_graphs
@@ -187,7 +257,8 @@ def collate_csr_graphs(graphs):
         precompute_csr(endpoint, n)
         for endpoint in (graph.senders, graph.receivers)
     )
-    return PrefetchedCSRGraph(graph, layouts)
+    proof = _precompute_worker_graph_proof(graph, n)
+    return PrefetchedCSRGraph(graph, layouts, proof)
 
 
 def _prewarm_worker_shards(worker_id: int, *, base_init_fn, rank: int, num_workers: int) -> None:
@@ -285,6 +356,10 @@ def install(
             num_workers=loader.num_workers,
         )
         avail_cpus = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else 0
+        use_pin_memory = bool(
+            loader.pin_memory
+            or os.environ.get("E113_MEGAKERNEL2_MODE", "none").strip().lower() == "tier1"
+        )
         if avail_cpus >= 24 and loader.num_workers > 0:
             target_prefetch = max(12, loader.prefetch_factor or 2)
             self.data.train_loader = DataLoader(
@@ -292,7 +367,7 @@ def install(
                 batch_sampler=loader.batch_sampler,
                 num_workers=loader.num_workers,
                 collate_fn=collate_csr_graphs,
-                pin_memory=loader.pin_memory,
+                pin_memory=use_pin_memory,
                 worker_init_fn=prewarm_init,
                 generator=loader.generator,
                 prefetch_factor=target_prefetch,
@@ -302,6 +377,8 @@ def install(
             loader = self.data.train_loader
         else:
             loader.collate_fn = collate_csr_graphs
+            if use_pin_memory and not loader.pin_memory:
+                loader.pin_memory = True
             if loader.num_workers > 0:
                 loader.worker_init_fn = prewarm_init
         print(
@@ -320,6 +397,9 @@ def install(
                 for item in sequence
                 if type(item) is PrefetchedCSRGraph
             }
+            for item in sequence:
+                if type(item) is PrefetchedCSRGraph and item.target_proof is not None:
+                    _ACTIVE_GRAPH_PROOFS[id(item.graph)] = (item.graph, item.target_proof)
             if sidecars:
                 native = type(sequence)(
                     item.graph if type(item) is PrefetchedCSRGraph else item
@@ -341,6 +421,7 @@ def install(
         try:
             return original_step(self, native, *args, **kwargs)
         finally:
+            _ACTIVE_GRAPH_PROOFS.clear()
             prepared_var.reset(t_prep)
             sidecars_var.reset(t_side)
 

@@ -175,11 +175,27 @@ def main():
         from runtime import install as install_other_experiment
 
         install_other_experiment(trainer_module)
+    mk2_mode = os.environ.get("E113_MEGAKERNEL2_MODE", "none").strip().lower()
+    if selected.precision == "tf32" and (not mode or mk2_mode == "tier2_bf16"):
+        other_opt_dir = str(Path(__file__).resolve().parents[2] / "other-optimization")
+        if other_opt_dir not in sys.path:
+            sys.path.insert(0, other_opt_dir)
+        from before_tf32_guard import install as install_before_tf32_guard
+
+        install_before_tf32_guard(include_geometry_fusion=(mk2_mode == "tier2_bf16"))
     if mode:
         from orb_models.forcefield.kernels.integration import install as install_kernels
         from orbv3_repro.training import trainer as trainer_module
 
         install_kernels(trainer_module, mode)
+    if mk2_mode == "tier1":
+        other_opt_dir = str(Path(__file__).resolve().parents[2] / "other-optimization")
+        if other_opt_dir not in sys.path:
+            sys.path.insert(0, other_opt_dir)
+        from orbv3_repro.training import trainer as trainer_module
+        from fast_syncfree_loss_metrics import install as install_fast_syncfree_loss_metrics
+
+        install_fast_syncfree_loss_metrics(trainer_module)
     if memory_window := os.environ.get("FIELDSENSE_E113_PEAK_WINDOW"):
         sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "other-optimization"))
         from orbv3_repro.training import trainer as trainer_module

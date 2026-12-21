@@ -74,6 +74,12 @@ class Recorder:
         self.file = None
         self.current = None
         self.active = False
+        nsys_win = os.environ.get("NSYS_CAPTURE_STEPS", "").strip()
+        if nsys_win and self.rank == 0:
+            a, b = map(int, nsys_win.split(":"))
+            self.nsys_window = (a, b)
+        else:
+            self.nsys_window = None
 
     def start(self, trainer, index):
         data = trainer.config["data"]
@@ -155,11 +161,22 @@ class Recorder:
             self.start(trainer, index)
         self.current = None
         self.active = True
+        in_nsys = self.nsys_window is not None and self.nsys_window[0] <= index <= self.nsys_window[1]
+        if in_nsys:
+            import torch
+            if index == self.nsys_window[0]:
+                torch.cuda.profiler.start()
+            torch.cuda.nvtx.range_push(f"step-{index:06d}")
         started = time.monotonic_ns()
         try:
             yield
         finally:
             ended = time.monotonic_ns()
+            if in_nsys:
+                import torch
+                torch.cuda.nvtx.range_pop()
+                if index == self.nsys_window[1]:
+                    torch.cuda.profiler.stop()
             self.active = False
             if trainer.state.global_step == index:
                 if self.current is None:

@@ -2,6 +2,7 @@
 
 from contextvars import ContextVar
 from functools import wraps
+import os
 
 import torch
 import torch.distributed as dist
@@ -10,6 +11,7 @@ from batched_diagnostics import _gradient_entries, _gradient_metric_tensors, _gr
 
 
 clip_probe = None
+_PINNED_READBACK: dict[torch.device, tuple[torch.Tensor, torch.cuda.Event]] = {}
 
 
 def install(trainer_module, *, frozen_buffer_guard=None) -> None:
@@ -52,7 +54,27 @@ def install(trainer_module, *, frozen_buffer_guard=None) -> None:
             dist.all_reduce(status, op=dist.ReduceOp.MIN)
         clip_total = None if clip_probe is None else clip_probe.enqueue(self, entries)
         clip_values = () if clip_total is None else (clip_total.to(torch.float64),)
-        global_status, *values = torch.stack((status.to(torch.float64), *tensors, *clip_values)).tolist()
+        stacked = torch.stack((status.to(torch.float64), *tensors, *clip_values))
+        if (
+            self.distributed.device.type == "cuda"
+            and os.environ.get("E113_MEGAKERNEL2_MODE", "none").strip().lower() == "tier1"
+        ):
+            dev = self.distributed.device
+            rb = _PINNED_READBACK.get(dev)
+            if rb is None or rb[0].numel() < stacked.numel():
+                rb = (
+                    torch.empty(max(stacked.numel(), 8), dtype=torch.float64, device="cpu", pin_memory=True),
+                    torch.cuda.Event(),
+                )
+                _PINNED_READBACK[dev] = rb
+            pin_buf, pin_ev = rb
+            pin_view = pin_buf[: stacked.numel()]
+            pin_view.copy_(stacked, non_blocking=True)
+            pin_ev.record(torch.cuda.current_stream(dev))
+            pin_ev.synchronize()
+            global_status, *values = pin_view.tolist()
+        else:
+            global_status, *values = stacked.tolist()
         if global_status < 0:
             raise RuntimeError("A frozen normalizer buffer changed during backward")
         if global_status == 0:

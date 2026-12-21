@@ -12,8 +12,9 @@
 namespace {
 
 constexpr int kThreads = 256;
-constexpr int kItemsPerThread = 4;
-constexpr int kChunkSize = kThreads * kItemsPerThread;  // 1024 floats per CTA
+constexpr int kVec4PerThread = 4;
+constexpr int kItemsPerThread = kVec4PerThread * 4;     // 16 floats (4 float4s) per thread
+constexpr int kChunkSize = kThreads * kItemsPerThread;  // 4096 floats per CTA (4x higher GDDR7 MLP!)
 constexpr size_t kMaxParams = 2048;
 
 struct alignas(16) ParamEntry {
@@ -54,7 +55,27 @@ int64_t* get_pinned_grad_ptrs() {
   return pinned;
 }
 
-__global__ void fused_adamw_ema_kernel(
+__device__ __forceinline__ void adamw_step_lane_rn(
+    const GroupHyper& h,
+    float gi, float pi, float mi_old, float vi_old,
+    float& mi_new, float& vi_new, float& pi_new) {
+  const float pi_decayed = __fmul_rn(pi, h.wd_factor);
+  mi_new = __fadd_rn(__fmul_rn(h.beta1, mi_old), __fmul_rn(h.one_minus_beta1, gi));
+  vi_new = __fadd_rn(__fmul_rn(h.beta2, vi_old), __fmul_rn(h.one_minus_beta2, __fmul_rn(gi, gi)));
+  const float denom = __fadd_rn(__fmul_rn(__fsqrt_rn(vi_new), h.inv_bc2_sqrt), h.eps);
+  pi_new = __fsub_rn(pi_decayed, __fmul_rn(h.step_size, __fdiv_rn(mi_new, denom)));
+}
+
+__device__ __forceinline__ float4 adamw_ema_lerp4_rn(
+    float4 ev, float4 p_out, float one_minus_ema_decay) {
+  return make_float4(
+      __fadd_rn(ev.x, __fmul_rn(one_minus_ema_decay, __fsub_rn(p_out.x, ev.x))),
+      __fadd_rn(ev.y, __fmul_rn(one_minus_ema_decay, __fsub_rn(p_out.y, ev.y))),
+      __fadd_rn(ev.z, __fmul_rn(one_minus_ema_decay, __fsub_rn(p_out.z, ev.z))),
+      __fadd_rn(ev.w, __fmul_rn(one_minus_ema_decay, __fsub_rn(p_out.w, ev.w))));
+}
+
+__global__ __launch_bounds__(kThreads, 4) void fused_adamw_ema_kernel(
     const ParamEntry* __restrict__ entries,
     const int32_t* __restrict__ block_to_entry,
     const int64_t* __restrict__ grad_ptrs,
@@ -74,6 +95,7 @@ __global__ void fused_adamw_ema_kernel(
   float* __restrict__ v = entry.exp_avg_sq;
   float* __restrict__ e = entry.ema;
   const int n = entry.numel;
+  const bool use_ema = has_ema && (e != nullptr);
 
   if (entry.has_grad && g != nullptr) {
     const GroupHyper h = groups.data[entry.group_id];
@@ -82,42 +104,72 @@ __global__ void fused_adamw_ema_kernel(
         ((reinterpret_cast<uintptr_t>(g) & 15) == 0) &&
         ((reinterpret_cast<uintptr_t>(m) & 15) == 0) &&
         ((reinterpret_cast<uintptr_t>(v) & 15) == 0) &&
-        (!has_ema || e == nullptr || ((reinterpret_cast<uintptr_t>(e) & 15) == 0));
+        (!use_ema || ((reinterpret_cast<uintptr_t>(e) & 15) == 0));
     if (vec4_ok) {
-      const int vidx = local_block * kThreads + threadIdx.x;
-      if (vidx < (n >> 2)) {
-        float4* __restrict__ p4 = reinterpret_cast<float4*>(p);
-        const float4* __restrict__ g4 = reinterpret_cast<const float4*>(g);
-        float4* __restrict__ m4 = reinterpret_cast<float4*>(m);
-        float4* __restrict__ v4 = reinterpret_cast<float4*>(v);
-        const float4 gv = g4[vidx];
-        const float4 pv = p4[vidx];
-        const float4 mv = m4[vidx];
-        const float4 vv = v4[vidx];
-        float4 m_out, v_out, p_out;
-        auto step_lane = [&](float gi, float pi, float mi_old, float vi_old,
-                             float& mi_new, float& vi_new, float& pi_new) {
-          const float pi_decayed = __fmul_rn(pi, h.wd_factor);
-          mi_new = __fadd_rn(__fmul_rn(h.beta1, mi_old), __fmul_rn(h.one_minus_beta1, gi));
-          vi_new = __fadd_rn(__fmul_rn(h.beta2, vi_old), __fmul_rn(h.one_minus_beta2, __fmul_rn(gi, gi)));
-          const float denom = __fadd_rn(__fmul_rn(__fsqrt_rn(vi_new), h.inv_bc2_sqrt), h.eps);
-          pi_new = __fsub_rn(pi_decayed, __fmul_rn(h.step_size, __fdiv_rn(mi_new, denom)));
-        };
-        step_lane(gv.x, pv.x, mv.x, vv.x, m_out.x, v_out.x, p_out.x);
-        step_lane(gv.y, pv.y, mv.y, vv.y, m_out.y, v_out.y, p_out.y);
-        step_lane(gv.z, pv.z, mv.z, vv.z, m_out.z, v_out.z, p_out.z);
-        step_lane(gv.w, pv.w, mv.w, vv.w, m_out.w, v_out.w, p_out.w);
-        m4[vidx] = m_out;
-        v4[vidx] = v_out;
-        p4[vidx] = p_out;
-        if (has_ema && e != nullptr) {
-          float4* __restrict__ e4 = reinterpret_cast<float4*>(e);
-          const float4 ev = e4[vidx];
-          e4[vidx] = make_float4(
-              __fadd_rn(ev.x, __fmul_rn(one_minus_ema_decay, __fsub_rn(p_out.x, ev.x))),
-              __fadd_rn(ev.y, __fmul_rn(one_minus_ema_decay, __fsub_rn(p_out.y, ev.y))),
-              __fadd_rn(ev.z, __fmul_rn(one_minus_ema_decay, __fsub_rn(p_out.z, ev.z))),
-              __fadd_rn(ev.w, __fmul_rn(one_minus_ema_decay, __fsub_rn(p_out.w, ev.w))));
+      const int n4 = n >> 2;
+      const int vbase = local_block * (kThreads * kVec4PerThread) + threadIdx.x;
+      float4* __restrict__ p4 = reinterpret_cast<float4*>(p);
+      const float4* __restrict__ g4 = reinterpret_cast<const float4*>(g);
+      float4* __restrict__ m4 = reinterpret_cast<float4*>(m);
+      float4* __restrict__ v4 = reinterpret_cast<float4*>(v);
+      float4* __restrict__ e4 = use_ema ? reinterpret_cast<float4*>(e) : nullptr;
+
+      #pragma unroll
+      for (int pair = 0; pair < (kVec4PerThread / 2); ++pair) {
+        const int vidx0 = vbase + (pair * 2) * kThreads;
+        const int vidx1 = vidx0 + kThreads;
+        if (vidx1 < n4) {
+          const float4 gv0 = g4[vidx0];
+          const float4 pv0 = p4[vidx0];
+          const float4 mv0 = m4[vidx0];
+          const float4 vv0 = v4[vidx0];
+          const float4 gv1 = g4[vidx1];
+          const float4 pv1 = p4[vidx1];
+          const float4 mv1 = m4[vidx1];
+          const float4 vv1 = v4[vidx1];
+          float4 ev0, ev1;
+          if (use_ema) {
+            ev0 = e4[vidx0];
+            ev1 = e4[vidx1];
+          }
+          float4 m_out0, v_out0, p_out0;
+          float4 m_out1, v_out1, p_out1;
+          adamw_step_lane_rn(h, gv0.x, pv0.x, mv0.x, vv0.x, m_out0.x, v_out0.x, p_out0.x);
+          adamw_step_lane_rn(h, gv0.y, pv0.y, mv0.y, vv0.y, m_out0.y, v_out0.y, p_out0.y);
+          adamw_step_lane_rn(h, gv0.z, pv0.z, mv0.z, vv0.z, m_out0.z, v_out0.z, p_out0.z);
+          adamw_step_lane_rn(h, gv0.w, pv0.w, mv0.w, vv0.w, m_out0.w, v_out0.w, p_out0.w);
+          adamw_step_lane_rn(h, gv1.x, pv1.x, mv1.x, vv1.x, m_out1.x, v_out1.x, p_out1.x);
+          adamw_step_lane_rn(h, gv1.y, pv1.y, mv1.y, vv1.y, m_out1.y, v_out1.y, p_out1.y);
+          adamw_step_lane_rn(h, gv1.z, pv1.z, mv1.z, vv1.z, m_out1.z, v_out1.z, p_out1.z);
+          adamw_step_lane_rn(h, gv1.w, pv1.w, mv1.w, vv1.w, m_out1.w, v_out1.w, p_out1.w);
+          m4[vidx0] = m_out0;
+          v4[vidx0] = v_out0;
+          p4[vidx0] = p_out0;
+          m4[vidx1] = m_out1;
+          v4[vidx1] = v_out1;
+          p4[vidx1] = p_out1;
+          if (use_ema) {
+            e4[vidx0] = adamw_ema_lerp4_rn(ev0, p_out0, one_minus_ema_decay);
+            e4[vidx1] = adamw_ema_lerp4_rn(ev1, p_out1, one_minus_ema_decay);
+          }
+        } else if (vidx0 < n4) {
+          const float4 gv = g4[vidx0];
+          const float4 pv = p4[vidx0];
+          const float4 mv = m4[vidx0];
+          const float4 vv = v4[vidx0];
+          float4 ev;
+          if (use_ema) ev = e4[vidx0];
+          float4 m_out, v_out, p_out;
+          adamw_step_lane_rn(h, gv.x, pv.x, mv.x, vv.x, m_out.x, v_out.x, p_out.x);
+          adamw_step_lane_rn(h, gv.y, pv.y, mv.y, vv.y, m_out.y, v_out.y, p_out.y);
+          adamw_step_lane_rn(h, gv.z, pv.z, mv.z, vv.z, m_out.z, v_out.z, p_out.z);
+          adamw_step_lane_rn(h, gv.w, pv.w, mv.w, vv.w, m_out.w, v_out.w, p_out.w);
+          m4[vidx0] = m_out;
+          v4[vidx0] = v_out;
+          p4[vidx0] = p_out;
+          if (use_ema) {
+            e4[vidx0] = adamw_ema_lerp4_rn(ev, p_out, one_minus_ema_decay);
+          }
         }
       }
     } else {
@@ -134,22 +186,41 @@ __global__ void fused_adamw_ema_kernel(
           const float denom = __fadd_rn(__fmul_rn(__fsqrt_rn(vi), h.inv_bc2_sqrt), h.eps);
           const float pi_new = __fsub_rn(pi_decayed, __fmul_rn(h.step_size, __fdiv_rn(mi, denom)));
           p[idx] = pi_new;
-          if (has_ema && e != nullptr) {
+          if (use_ema) {
             const float ei = e[idx];
             e[idx] = __fadd_rn(ei, __fmul_rn(one_minus_ema_decay, __fsub_rn(pi_new, ei)));
           }
         }
       }
     }
-  } else if (has_ema && e != nullptr) {
+  } else if (use_ema) {
     // Frozen parameter: AdamW is a no-op, AveragedModel still lerps ema towards param.
-    #pragma unroll
-    for (int k = 0; k < kItemsPerThread; ++k) {
-      const int idx = base + k * kThreads;
-      if (idx < n) {
-        const float pi = p[idx];
-        const float ei = e[idx];
-        e[idx] = __fadd_rn(ei, __fmul_rn(one_minus_ema_decay, __fsub_rn(pi, ei)));
+    const bool vec4_ok = ((n & 3) == 0) &&
+        ((reinterpret_cast<uintptr_t>(p) & 15) == 0) &&
+        ((reinterpret_cast<uintptr_t>(e) & 15) == 0);
+    if (vec4_ok) {
+      const int n4 = n >> 2;
+      const int vbase = local_block * (kThreads * kVec4PerThread) + threadIdx.x;
+      const float4* __restrict__ p4 = reinterpret_cast<const float4*>(p);
+      float4* __restrict__ e4 = reinterpret_cast<float4*>(e);
+      #pragma unroll
+      for (int u = 0; u < kVec4PerThread; ++u) {
+        const int vidx = vbase + u * kThreads;
+        if (vidx < n4) {
+          const float4 pv = p4[vidx];
+          const float4 ev = e4[vidx];
+          e4[vidx] = adamw_ema_lerp4_rn(ev, pv, one_minus_ema_decay);
+        }
+      }
+    } else {
+      #pragma unroll
+      for (int k = 0; k < kItemsPerThread; ++k) {
+        const int idx = base + k * kThreads;
+        if (idx < n) {
+          const float pi = p[idx];
+          const float ei = e[idx];
+          e[idx] = __fadd_rn(ei, __fmul_rn(one_minus_ema_decay, __fsub_rn(pi, ei)));
+        }
       }
     }
   }

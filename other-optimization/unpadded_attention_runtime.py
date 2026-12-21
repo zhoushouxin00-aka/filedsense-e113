@@ -100,6 +100,10 @@ def install(
 
     @wraps(original_step)
     def train_step(self, *args, **kwargs):
+        for ns_name in ("e113_unpadded_nc", "e113_unpadded_c", "e113_geometry_group"):
+            ns = getattr(torch.ops, ns_name, None)
+            if ns is not None and hasattr(ns, "bump_weight_cache_epoch"):
+                ns.bump_weight_cache_epoch()
         first_step_checked = self._strict_fp32_first_step_checked
         eligible = (first_step_checked or cold is not None) and _eligible(
             self.config.get("model", {}), architecture

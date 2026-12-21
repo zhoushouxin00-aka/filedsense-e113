@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 import torch
 import torch.nn.functional as F
@@ -9,6 +10,7 @@ from torch.nn.modules import module as module_hooks
 
 _FP32_EPS = float(torch.finfo(torch.float32).eps)
 _LOADED = False
+_MK2_MODES = {"none": 0, "tier1": 1, "tier2": 2, "tier2_bf16": 2, "flashffn": 3}
 _LIB_PATH = (
     Path(__file__).resolve().parents[5]
     / "other-optimization"
@@ -17,15 +19,26 @@ _LIB_PATH = (
 )
 
 
+def _sync_nc_mk2_mode() -> None:
+    if hasattr(torch.ops.e113_unpadded_nc, "set_megakernel2_mode"):
+        mk2_str = os.environ.get("E113_MEGAKERNEL2_MODE", "none").strip().lower() or "none"
+        if mk2_str not in _MK2_MODES:
+            raise ValueError(f"Unsupported E113_MEGAKERNEL2_MODE={mk2_str!r}")
+        mode = _MK2_MODES[mk2_str]
+        torch.ops.e113_unpadded_nc.set_megakernel2_mode(mode)
+
+
 def ensure_nc_unpadded_loaded() -> bool:
     global _LOADED
     if _LOADED:
         return True
     if hasattr(torch.ops.e113_unpadded_nc, "attn_fwd"):
+        _sync_nc_mk2_mode()
         _LOADED = True
         return True
     if _LIB_PATH.is_file():
         torch.ops.load_library(str(_LIB_PATH))
+        _sync_nc_mk2_mode()
         _LOADED = True
         return True
     return False
@@ -222,3 +235,183 @@ def nc_ffn_node_tf32_override(fallback_fn, ffn_module, nodes):
     if res is not None:
         return res
     return fallback_fn(ffn_module, nodes)
+
+
+def nc_pointwise_ffn_pair_tf32_override(ffn_module: torch.nn.Module, nodes: torch.Tensor, edges: torch.Tensor):
+    if (
+        not torch.backends.cuda.matmul.allow_tf32
+        or not ffn_module.training
+        or not torch.is_grad_enabled()
+        or torch.is_inference_mode_enabled()
+        or torch.is_autocast_enabled("cuda")
+        or torch.get_float32_matmul_precision() not in ("high", "highest")
+        or type(nodes) is not torch.Tensor
+        or type(edges) is not torch.Tensor
+        or not nodes.is_cuda
+        or edges.device != nodes.device
+        or nodes.ndim != 2
+        or edges.ndim != 2
+        or nodes.shape[1] != 1024
+        or edges.shape[1] != 256
+        or nodes.shape[0] < 1
+        or edges.shape[0] < 1
+        or not ensure_nc_unpadded_loaded()
+        or torch.ops.e113_unpadded_nc.get_megakernel2_mode() != 1
+    ):
+        return None
+    dev = nodes.device
+    if not (_dense_aligned16(nodes, dev) and _dense_aligned16(edges, dev)):
+        return None
+    n_norm, e_norm = ffn_module.node_norm, ffn_module.edge_norm
+    n_br, e_br = ffn_module.node, ffn_module.edge
+    if (
+        type(n_norm) is not torch.nn.RMSNorm
+        or type(e_norm) is not torch.nn.RMSNorm
+        or tuple(n_norm.normalized_shape) != (1024,)
+        or tuple(e_norm.normalized_shape) != (256,)
+        or n_norm.weight is None
+        or e_norm.weight is None
+        or not getattr(n_br, "is_swiglu", False)
+        or not getattr(e_br, "is_swiglu", False)
+        or getattr(n_br, "standard_swiglu", True)
+        or getattr(e_br, "standard_swiglu", True)
+        or type(n_br.w_in) is not torch.nn.Linear
+        or type(n_br.w_out) is not torch.nn.Linear
+        or type(e_br.w_in) is not torch.nn.Linear
+        or type(e_br.w_out) is not torch.nn.Linear
+        or n_br.w_in.bias is None
+        or n_br.w_out.bias is None
+        or e_br.w_in.bias is None
+        or e_br.w_out.bias is None
+        or n_br.w_in.weight.shape != (4096, 1024)
+        or n_br.w_out.weight.shape != (1024, 2048)
+        or e_br.w_in.weight.shape != (1024, 256)
+        or e_br.w_out.weight.shape != (256, 512)
+        or not all(
+            _dense_aligned16(p, dev)
+            for p in (
+                n_norm.weight, n_br.w_in.weight, n_br.w_in.bias, n_br.w_out.weight, n_br.w_out.bias,
+                e_norm.weight, e_br.w_in.weight, e_br.w_in.bias, e_br.w_out.weight, e_br.w_out.bias,
+            )
+        )
+        or not _no_hooks(n_norm)
+        or not _no_hooks(e_norm)
+        or not _no_hooks(n_br)
+        or not _no_hooks(e_br)
+    ):
+        return None
+    node_eps = _FP32_EPS if n_norm.eps is None else float(n_norm.eps)
+    edge_eps = _FP32_EPS if e_norm.eps is None else float(e_norm.eps)
+    return torch.ops.e113_unpadded_nc.nc_pointwise_ffn_dual_stream_autograd(
+        nodes,
+        edges,
+        n_norm.weight,
+        n_br.w_in.weight,
+        n_br.w_in.bias,
+        n_br.w_out.weight,
+        n_br.w_out.bias,
+        e_norm.weight,
+        e_br.w_in.weight,
+        e_br.w_in.bias,
+        e_br.w_out.weight,
+        e_br.w_out.bias,
+        node_eps,
+        edge_eps,
+    )
+
+
+def nc_reverse_fusion_full_mk2(
+    reverse_fusion: torch.nn.Module,
+    baseline: torch.Tensor,
+    edges: torch.Tensor,
+    reverse: torch.Tensor,
+    valid: torch.Tensor,
+    cutoff: torch.Tensor,
+    *,
+    verified: bool = False,
+) -> torch.Tensor | None:
+    # For Pure-TF32 Tier 1 (mk2 == 1), paired_reverse + NCReverseMLPTF32Node avoids
+    # ephemeral hidden re-materialization in backward and is ~4.2 ms/step faster end-to-end.
+    return None
+    norm = reverse_fusion.norm
+    mlp = reverse_fusion.mlp
+    if (
+        type(norm) is not torch.nn.LayerNorm
+        or tuple(norm.normalized_shape) != (512,)
+        or not norm.elementwise_affine
+        or norm.weight is None
+        or norm.bias is None
+        or type(mlp) is not torch.nn.Sequential
+        or len(mlp) != 3
+        or type(mlp[0]) is not torch.nn.Linear
+        or type(mlp[1]) is not torch.nn.SiLU
+        or mlp[1].inplace
+        or type(mlp[2]) is not torch.nn.Linear
+        or any(getattr(m, "_e113_strict_fp32_linear", False) for m in (mlp[0], mlp[2]))
+        or mlp[0].bias is None
+        or mlp[2].bias is None
+        or (mlp[0].out_features, mlp[0].in_features) != (512, 512)
+        or (mlp[2].out_features, mlp[2].in_features) != (256, 512)
+        or not _no_hooks(reverse_fusion)
+    ):
+        return None
+    dev = edges.device
+    if (
+        not edges.is_cuda
+        or edges.ndim != 2
+        or edges.shape[1] != 256
+        or not (0 < edges.shape[0] < 2**31 - 1024)
+        or baseline.shape != edges.shape
+        or type(cutoff) is not torch.Tensor
+        or cutoff.device != dev
+        or cutoff.dtype != torch.float32
+        or not cutoff.is_contiguous()
+        or cutoff.shape != (edges.shape[0],)
+        or type(reverse) is not torch.Tensor
+        or reverse.device != dev
+        or reverse.dtype != torch.int64
+        or not reverse.is_contiguous()
+        or reverse.shape != (edges.shape[0],)
+        or type(valid) is not torch.Tensor
+        or valid.device != dev
+        or valid.dtype != torch.bool
+        or not valid.is_contiguous()
+        or valid.shape != (edges.shape[0],)
+        or not all(
+            _dense_aligned16(t, dev)
+            for t in (
+                edges,
+                baseline,
+                norm.weight,
+                norm.bias,
+                mlp[0].weight,
+                mlp[0].bias,
+                mlp[2].weight,
+                mlp[2].bias,
+            )
+        )
+    ):
+        return None
+    from ..shape_routes import record
+
+    record(
+        "nc_reverse_pair",
+        "F",
+        "custom_kernel",
+        "nc_reverse_fusion_full_tf32",
+        (edges, baseline, cutoff, reverse, valid),
+    )
+    return torch.ops.e113_unpadded_nc.nc_reverse_fusion_full_tf32_autograd(
+        edges,
+        baseline,
+        cutoff,
+        reverse,
+        valid,
+        norm.weight,
+        norm.bias,
+        mlp[0].weight,
+        mlp[0].bias,
+        mlp[2].weight,
+        mlp[2].bias,
+        float(norm.eps),
+    )

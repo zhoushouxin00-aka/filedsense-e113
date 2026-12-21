@@ -133,6 +133,7 @@ def fast_linear(x: torch.Tensor, weight: torch.Tensor, bias: torch.Tensor | None
 def fast_linear_module(layer: nn.Module, x: torch.Tensor) -> torch.Tensor:
     if (
         type(layer) is nn.Linear
+        and not getattr(layer, "_e113_strict_fp32_linear", False)
         and layer.training
         and layer.bias is not None
         and getattr(layer.forward, "__func__", None) is nn.Linear.forward

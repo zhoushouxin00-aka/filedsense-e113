@@ -19,7 +19,13 @@ def hash_file(path):
 
 def layout_identity(config, manifest, world):
     data, model, runtime = (config[key] for key in ("data", "model", "runtime"))
-    body = {key: value for key, value in manifest.items() if key != "fingerprint"}
+    body = {
+        key: value
+        for key, value in manifest.items()
+        if key not in ("fingerprint", "canonical_inventory_root")
+    }
+    if "canonical_inventory_root" in manifest:
+        body["inventory_root"] = manifest["canonical_inventory_root"]
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
     if sha256(canonical).hexdigest() != manifest["fingerprint"]:
         raise ValueError("Full data manifest does not match its fingerprint")

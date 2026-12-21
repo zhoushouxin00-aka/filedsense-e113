@@ -221,6 +221,7 @@ def install(trainer_module):
 
         edge_override = None
         node_override = None
+        pair_override = None
         if os.environ.get("E113_NC_TRY_FFN_RMS_RESIDUAL") == "1" and "edge-ffn-residual-nc" in modes:
             from orb_models.forcefield.kernels.ffn_rms_residual.route import edge_operation as rms_edge_operation
 
@@ -234,21 +235,31 @@ def install(trainer_module):
             from orb_models.forcefield.kernels.unpadded_attention.c_fast_blocks import (
                 c_ffn_edge_residual_override,
                 c_ffn_node_residual_override,
+                c_pointwise_ffn_pair_tier1_override,
             )
 
             edge_override = c_ffn_edge_residual_override
             node_override = c_ffn_node_residual_override
+            pair_override = c_pointwise_ffn_pair_tier1_override
         if unpadded_nc and is_direct_arch:
             from orb_models.forcefield.kernels.unpadded_attention.unpadded_nc_attention import (
                 ensure_nc_unpadded_loaded,
                 make_nc_ffn_edge_override,
                 nc_ffn_node_tf32_override,
+                nc_pointwise_ffn_pair_tf32_override,
             )
 
             ensure_nc_unpadded_loaded()
             edge_override = make_nc_ffn_edge_override(edge_override)
             node_override = nc_ffn_node_tf32_override
-        parallel_pointwise(streams=compute_lanes, edge_override=edge_override, node_override=node_override)
+            pair_override = nc_pointwise_ffn_pair_tf32_override
+        parallel_pointwise(
+            streams=compute_lanes,
+            edge_override=edge_override,
+            node_override=node_override,
+            pair_override=pair_override,
+            single_stream=unpadded_attention,
+        )
     if experiment == "layout-norm-metric-parallel-heads":
         from parallel_conservative_heads import install as parallel_heads
 

@@ -57,57 +57,67 @@ __device__ __forceinline__ void write_row_regs(
 }
 
 template <bool Compact>
-__global__ __launch_bounds__(128) void paired_reverse_forward(
+__global__ __launch_bounds__(128, 8) void paired_reverse_forward(
     const float4* __restrict__ edges, const float4* __restrict__ baseline,
     const float4* __restrict__ weight, const float4* __restrict__ bias,
     const float* __restrict__ cutoff, const int64_t* __restrict__ reverse,
     const bool* __restrict__ valid, const int32_t* __restrict__ owners,
+    int total_items,
     float4* __restrict__ residual, float4* __restrict__ normalized,
     float* __restrict__ mean, float* __restrict__ inverse, float eps) {
-  const int owner = Compact ? owners[blockIdx.x] : static_cast<int>(blockIdx.x);
-  const bool exists = valid[owner];
-  const int mate = exists ? static_cast<int>(reverse[owner]) : owner;
-  if (!Compact && exists && mate < owner) {
-    return;
-  }
-  const bool distinct = exists && mate != owner;
   const int thread = threadIdx.x;
   const int half = thread >> 6;
   const int column = thread & 63;
-  const int row = half == 0 ? owner : mate;
-  const bool read = (half == 0 || exists) && cutoff[row] > 0.0f;
-  const float4 value = read ? edges[static_cast<int64_t>(row) * 64 + column] : make_float4(0, 0, 0, 0);
+  const float4 w_self = weight[thread];
+  const float4 b_self = bias[thread];
+  const float4 w_swap = weight[thread ^ 64];
+  const float4 b_swap = bias[thread ^ 64];
 
   __shared__ Moments warp[4];
   __shared__ float2 stats[2];
-  const Moments local = warp_moments(value);
-  if ((thread & 31) == 0) {
-    warp[thread >> 5] = local;
-  }
-  __syncthreads();
-  if (thread == 0 || (thread == 64 && distinct)) {
-    const int left = half * 2;
-    const int right = left ^ 2;
-    // Preserve the join orientation separately for each output row.
-    const Moments even = combine(warp[left], warp[right], 128.0f);
-    const Moments odd = combine(warp[left + 1], warp[right + 1], 128.0f);
-    const Moments all = combine(even, odd, 256.0f);
-    const float rstd = rsqrtf(__fadd_rn(__fmul_rn(all.sum, 0.001953125f), eps));
-    stats[half] = make_float2(all.mean, rstd);
-    mean[row] = all.mean;
-    inverse[row] = rstd;
-  }
-  __syncthreads();
 
-  write_row_regs(normalized, owner, thread, value, stats[0], weight[thread], bias[thread]);
-  if (distinct) {
-    write_row_regs(normalized, mate, thread ^ 64, value, stats[1], weight[thread ^ 64], bias[thread ^ 64]);
-  }
-  if (half == 0 || distinct) {
-    const auto prior = baseline[static_cast<int64_t>(row) * 64 + column];
-    residual[static_cast<int64_t>(row) * 64 + column] = make_float4(
-        __fadd_rn(prior.x, value.x), __fadd_rn(prior.y, value.y),
-        __fadd_rn(prior.z, value.z), __fadd_rn(prior.w, value.w));
+  for (int idx = static_cast<int>(blockIdx.x); idx < total_items; idx += static_cast<int>(gridDim.x)) {
+    const int owner = Compact ? owners[idx] : idx;
+    const bool exists = valid[owner];
+    const int mate = exists ? static_cast<int>(reverse[owner]) : owner;
+    if (!Compact && exists && mate < owner) {
+      continue;
+    }
+    const bool distinct = exists && mate != owner;
+    const int row = half == 0 ? owner : mate;
+    const bool read = (half == 0 || exists) && cutoff[row] > 0.0f;
+    const float4 value = read ? edges[static_cast<int64_t>(row) * 64 + column] : make_float4(0, 0, 0, 0);
+
+    const Moments local = warp_moments(value);
+    if ((thread & 31) == 0) {
+      warp[thread >> 5] = local;
+    }
+    __syncthreads();
+    if (thread == 0 || (thread == 64 && distinct)) {
+      const int left = half * 2;
+      const int right = left ^ 2;
+      // Preserve the join orientation separately for each output row.
+      const Moments even = combine(warp[left], warp[right], 128.0f);
+      const Moments odd = combine(warp[left + 1], warp[right + 1], 128.0f);
+      const Moments all = combine(even, odd, 256.0f);
+      const float rstd = rsqrtf(__fadd_rn(__fmul_rn(all.sum, 0.001953125f), eps));
+      stats[half] = make_float2(all.mean, rstd);
+      mean[row] = all.mean;
+      inverse[row] = rstd;
+    }
+    __syncthreads();
+
+    write_row_regs(normalized, owner, thread, value, stats[0], w_self, b_self);
+    if (distinct) {
+      write_row_regs(normalized, mate, thread ^ 64, value, stats[1], w_swap, b_swap);
+    }
+    if (half == 0 || distinct) {
+      const auto prior = baseline[static_cast<int64_t>(row) * 64 + column];
+      residual[static_cast<int64_t>(row) * 64 + column] = make_float4(
+          __fadd_rn(prior.x, value.x), __fadd_rn(prior.y, value.y),
+          __fadd_rn(prior.z, value.z), __fadd_rn(prior.w, value.w));
+    }
+    __syncthreads();
   }
 }
 
@@ -360,11 +370,13 @@ Outputs forward(const at::Tensor& edges, const at::Tensor& baseline,
   if (total_items == 0) {
     return {residual, normalized, mean, inverse};
   }
+  const int num_fwd_ctas = static_cast<int>(std::min<int64_t>(total_items, 880));
   auto kernel = compact ? paired_reverse_forward<true> : paired_reverse_forward<false>;
-  kernel<<<static_cast<unsigned>(total_items), 128, 0, stream>>>(
+  kernel<<<static_cast<unsigned>(num_fwd_ctas), 128, 0, stream>>>(
       float4_read(edges), float4_read(baseline), float4_read(weight), float4_read(bias),
       cutoff.const_data_ptr<float>(), reverse.const_data_ptr<int64_t>(), valid.const_data_ptr<bool>(),
       compact ? owners->const_data_ptr<int32_t>() : nullptr,
+      static_cast<int>(total_items),
       float4_write(residual), float4_write(normalized), mean.data_ptr<float>(), inverse.data_ptr<float>(),
       static_cast<float>(eps));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -401,9 +413,17 @@ std::tuple<at::Tensor, at::Tensor, at::Tensor> paired_backward(
     dbeta.zero_();
     return {output, dgamma, dbeta};
   }
-  const int num_ctas = static_cast<int>(std::min<int64_t>(total_items, 560));
-  auto partials_dg = at::empty({num_ctas, 512}, edges.options());
-  auto partials_db = at::empty({num_ctas, 512}, edges.options());
+  const int num_ctas = static_cast<int>(std::min<int64_t>(total_items, 880));
+  thread_local at::Tensor tls_partials[16];
+  const int dev_idx = edges.get_device();
+  if (dev_idx >= 0 && dev_idx < 16 && (!tls_partials[dev_idx].defined() || tls_partials[dev_idx].size(0) < 1760)) {
+    tls_partials[dev_idx] = at::empty({1760, 512}, edges.options());
+  }
+  at::Tensor partials_pair = (dev_idx >= 0 && dev_idx < 16)
+      ? tls_partials[dev_idx]
+      : at::empty({num_ctas * 2, 512}, edges.options());
+  auto partials_dg = partials_pair.narrow(0, 0, num_ctas);
+  auto partials_db = partials_pair.narrow(0, num_ctas, num_ctas);
   const int64_t residual_vec_stride = exact_order ? (residual.stride(0) / 4) : 64;
   const auto stream = at::cuda::getCurrentCUDAStream(edges.get_device());
 

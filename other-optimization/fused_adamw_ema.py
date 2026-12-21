@@ -225,9 +225,6 @@ class FusedAdamWEmaRunner:
                 plan.group_steps[gid] = float(ref.item())
                 plan.group_step_versions[gid] = ref._version
 
-        if plan.all_step_tensors:
-            torch._foreach_add_(plan.all_step_tensors, 1)
-
         optimizer = trainer.optimizer
         lrs: list[float] = []
         beta1s: list[float] = []
@@ -240,7 +237,6 @@ class FusedAdamWEmaRunner:
             ref = plan.group_step_refs[gid]
             if ref is not None:
                 plan.group_steps[gid] += 1.0
-                plan.group_step_versions[gid] = ref._version
             b1, b2 = group["betas"]
             lrs.append(float(group["lr"]))
             beta1s.append(float(b1))
@@ -251,6 +247,7 @@ class FusedAdamWEmaRunner:
 
         has_ema = trainer.ema_model is not None
         ema_decay = float(trainer.runtime.ema_decay) if has_ema else 0.0
+        # Launch fused_adamw_ema_kernel FIRST so the 4+ ms GPU update runs while CPU updates step tensors.
         self.ops.step(
             plan.entries_bytes,
             plan.block_to_entry,
@@ -266,9 +263,18 @@ class FusedAdamWEmaRunner:
             ema_decay,
             has_ema,
         )
+        if plan.all_step_tensors:
+            torch._foreach_add_(plan.all_step_tensors, 1)
+            for gid, ref in enumerate(plan.group_step_refs):
+                if ref is not None:
+                    plan.group_step_versions[gid] = ref._version
         if has_ema:
             for eb, mb in plan.buffer_pairs:
                 eb.detach().copy_(mb.detach())
             trainer.ema_model.n_averaged.add_(1)
+        for ns_name in ("e113_unpadded_nc", "e113_unpadded_c", "e113_geometry_group"):
+            ns = getattr(torch.ops, ns_name, None)
+            if ns is not None and hasattr(ns, "bump_weight_cache_epoch"):
+                ns.bump_weight_cache_epoch()
         self.fused_steps += 1
         return True

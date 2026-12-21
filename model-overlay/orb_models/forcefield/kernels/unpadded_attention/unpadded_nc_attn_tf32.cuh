@@ -263,7 +263,7 @@ __global__ void __launch_bounds__(128, 5) nc_attn_fwd_tf32_w32_warp_kernel(
 template <int kTiles>
 __global__ void __launch_bounds__(
     (kTiles == 1 ? 64 : 128),
-    (kTiles == 1 ? 8 : (kTiles == 2 ? 4 : 2)))
+    (kTiles == 1 ? 8 : (kTiles == 2 ? 5 : 2)))
 nc_attn_fwd_tf32_small_kernel(
     const float* __restrict__ qkv,
     const float* __restrict__ log_cutoff,
@@ -276,9 +276,10 @@ nc_attn_fwd_tf32_small_kernel(
     int start_ord) {
   constexpr int kWarps = (kTiles == 1) ? 2 : 4;
   constexpr int kMaxW = kTiles * 32;
+  constexpr bool kSingleQPass = (kTiles <= 2);
   __shared__ uint32_t sK[kMaxW][33];
   __shared__ uint32_t sV_T[kTiles][32][33];
-  __shared__ uint32_t sStage[kWarps][16][33];
+  __shared__ uint32_t sStage[kSingleQPass ? 1 : kWarps][kSingleQPass ? 1 : 16][kSingleQPass ? 1 : 33];
   __shared__ int sTok[kMaxW];
   __shared__ float sBias[kMaxW];
 
@@ -307,6 +308,23 @@ nc_attn_fwd_tf32_small_kernel(
   }
   __syncthreads();
 
+  uint32_t fragQ_pre[4][4] = {};
+  if constexpr (kSingleQPass) {
+    const int qb = warp * 16;
+    if (qb < L) {
+      #pragma unroll
+      for (int r = 0; r < 16; ++r) {
+        const int qi = qb + r;
+        sK[qi][lane] = (qi < L)
+            ? e113_mma::to_tf32_bits(qkv[static_cast<int64_t>(sTok[qi]) * 768 + h * 32 + lane])
+            : 0u;
+      }
+      __syncwarp(e113_mma::kFullWarpMask);
+      e113_mma::load_frag_a_16x32(sK, qb, group, t, fragQ_pre);
+    }
+    __syncthreads();
+  }
+
   for (int j = warp; j < L_pad32; j += kWarps) {
     const int kt = j >> 5;
     const int jl = j & 31;
@@ -320,6 +338,105 @@ nc_attn_fwd_tf32_small_kernel(
     }
   }
   __syncthreads();
+
+  if constexpr (kSingleQPass) {
+    const int q_base = warp * 16;
+    float o_acc[4][4] = {};
+    if (q_base < L) {
+      const int r0 = q_base + group;
+      const int r1 = q_base + group + 8;
+      const int t_q0 = (r0 < L) ? sTok[r0] : -1;
+      const int t_q1 = (r1 < L) ? sTok[r1] : -1;
+
+      float s_acc[kTiles][4][4] = {};
+      float m0 = -INFINITY, m1 = -INFINITY;
+      #pragma unroll
+      for (int kt = 0; kt < kTiles; ++kt) {
+        if (kt * 32 < L) {
+          e113_mma::warp_mma_16x32_k32_acc(fragQ_pre, sK, kt * 32, group, t, s_acc[kt]);
+          #pragma unroll
+          for (int nt = 0; nt < 4; ++nt) {
+            const int col0 = kt * 32 + nt * 8 + t * 2;
+            const int col1 = col0 + 1;
+            s_acc[kt][nt][0] = (col0 < L) ? __fadd_rn(__fdiv_rn(s_acc[kt][nt][0], kAttnDivisor), sBias[col0]) : -INFINITY;
+            s_acc[kt][nt][1] = (col1 < L) ? __fadd_rn(__fdiv_rn(s_acc[kt][nt][1], kAttnDivisor), sBias[col1]) : -INFINITY;
+            s_acc[kt][nt][2] = (col0 < L) ? __fadd_rn(__fdiv_rn(s_acc[kt][nt][2], kAttnDivisor), sBias[col0]) : -INFINITY;
+            s_acc[kt][nt][3] = (col1 < L) ? __fadd_rn(__fdiv_rn(s_acc[kt][nt][3], kAttnDivisor), sBias[col1]) : -INFINITY;
+            m0 = (s_acc[kt][nt][0] > m0) ? s_acc[kt][nt][0] : m0;
+            m0 = (s_acc[kt][nt][1] > m0) ? s_acc[kt][nt][1] : m0;
+            m1 = (s_acc[kt][nt][2] > m1) ? s_acc[kt][nt][2] : m1;
+            m1 = (s_acc[kt][nt][3] > m1) ? s_acc[kt][nt][3] : m1;
+          }
+        }
+      }
+      const float m0_red = e113_mma::quad_reduce_max(m0);
+      const float m1_red = e113_mma::quad_reduce_max(m1);
+      m0 = (t_q0 >= 0) ? m0_red : 0.0f;
+      m1 = (t_q1 >= 0) ? m1_red : 0.0f;
+
+      float l0 = 0.0f, l1 = 0.0f;
+      #pragma unroll
+      for (int kt = 0; kt < kTiles; ++kt) {
+        if (kt * 32 < L) {
+          #pragma unroll
+          for (int nt = 0; nt < 4; ++nt) {
+            const int col0 = kt * 32 + nt * 8 + t * 2;
+            const int col1 = col0 + 1;
+            s_acc[kt][nt][0] = (t_q0 >= 0 && col0 < L) ? expf(__fsub_rn(s_acc[kt][nt][0], m0)) : 0.0f;
+            s_acc[kt][nt][1] = (t_q0 >= 0 && col1 < L) ? expf(__fsub_rn(s_acc[kt][nt][1], m0)) : 0.0f;
+            s_acc[kt][nt][2] = (t_q1 >= 0 && col0 < L) ? expf(__fsub_rn(s_acc[kt][nt][2], m1)) : 0.0f;
+            s_acc[kt][nt][3] = (t_q1 >= 0 && col1 < L) ? expf(__fsub_rn(s_acc[kt][nt][3], m1)) : 0.0f;
+            l0 = __fadd_rn(l0, __fadd_rn(s_acc[kt][nt][0], s_acc[kt][nt][1]));
+            l1 = __fadd_rn(l1, __fadd_rn(s_acc[kt][nt][2], s_acc[kt][nt][3]));
+          }
+        }
+      }
+      l0 = e113_mma::quad_reduce_sum(l0);
+      l1 = e113_mma::quad_reduce_sum(l1);
+      if (t == 0) {
+        if (t_q0 >= 0) stats[static_cast<int64_t>(t_q0) * 8 + h] = make_float2(m0, l0);
+        if (t_q1 >= 0) stats[static_cast<int64_t>(t_q1) * 8 + h] = make_float2(m1, l1);
+      }
+
+      #pragma unroll
+      for (int kt = 0; kt < kTiles; ++kt) {
+        if (kt * 32 < L) {
+          uint32_t fragP[4][4];
+          #pragma unroll
+          for (int nt = 0; nt < 4; ++nt) {
+            const int col0 = kt * 32 + nt * 8 + t * 2;
+            const uint32_t p0 = (t_q0 >= 0 && col0 + 0 < L) ? e113_mma::to_tf32_bits(__fdiv_rn(s_acc[kt][nt][0], l0)) : 0u;
+            const uint32_t p1 = (t_q0 >= 0 && col0 + 1 < L) ? e113_mma::to_tf32_bits(__fdiv_rn(s_acc[kt][nt][1], l0)) : 0u;
+            const uint32_t p2 = (t_q1 >= 0 && col0 + 0 < L) ? e113_mma::to_tf32_bits(__fdiv_rn(s_acc[kt][nt][2], l1)) : 0u;
+            const uint32_t p3 = (t_q1 >= 0 && col0 + 1 < L) ? e113_mma::to_tf32_bits(__fdiv_rn(s_acc[kt][nt][3], l1)) : 0u;
+            c_frag_to_a_frag_tf32(p0, p1, p2, p3, group, t, fragP[nt]);
+          }
+          e113_mma::warp_mma_16x32_k32_acc(fragP, sV_T[kt], 0, group, t, o_acc);
+        }
+      }
+    }
+    __syncthreads();
+    if (q_base < L) {
+      float (*sOut)[33] = reinterpret_cast<float (*)[33]>(&sK[q_base]);
+      #pragma unroll
+      for (int nt = 0; nt < 4; ++nt) {
+        const int d0 = nt * 8 + t * 2;
+        sOut[group][d0 + 0]     = o_acc[nt][0];
+        sOut[group][d0 + 1]     = o_acc[nt][1];
+        sOut[group + 8][d0 + 0] = o_acc[nt][2];
+        sOut[group + 8][d0 + 1] = o_acc[nt][3];
+      }
+      __syncwarp(e113_mma::kFullWarpMask);
+      #pragma unroll
+      for (int r = 0; r < 16; ++r) {
+        const int qi = q_base + r;
+        if (qi < L) {
+          out[(static_cast<int64_t>(sTok[qi]) * 8 + h) * 32 + lane] = sOut[r][lane];
+        }
+      }
+    }
+    return;
+  }
 
   for (int q_base = warp * 16; q_base < L; q_base += kWarps * 16) {
     #pragma unroll
@@ -628,7 +745,7 @@ __global__ void __launch_bounds__(128, 4) nc_attn_fwd_tf32_stream_kernel(
 template <int kTiles>
 __global__ void __launch_bounds__(
     64 * kTiles,
-    (kTiles == 1 ? 7 : (kTiles == 2 ? 4 : 2)))
+    (kTiles == 1 ? 8 : (kTiles == 2 ? 4 : 2)))
 nc_attn_b1_tf32_keyowner_kernel(
     const float* __restrict__ grad_out,
     const float* __restrict__ qkv,
@@ -639,17 +756,25 @@ nc_attn_b1_tf32_keyowner_kernel(
     const int32_t* __restrict__ center_order,
     float* __restrict__ dqkv,
     int n_nodes,
-    int start_ord) {
+    int start_ord,
+    float* __restrict__ db_qkv_out = nullptr) {
   constexpr int kWarps = 2 * kTiles;
   constexpr int kMaxW = 32 * kTiles;
   constexpr bool kPreloadQG = false;
   constexpr int kQCols = 17;
 
+  struct B1SharedUnion {
+    union {
+      uint32_t sM[16][kMaxW + 1];
+      float sOut[(kTiles == 4) ? 2 : 1][16][33];
+    };
+  };
   __shared__ uint32_t sKT[kTiles][32][33];
-  __shared__ uint32_t sM[16][kMaxW + 1];
+  __shared__ B1SharedUnion sm_io;
+  auto& sM = sm_io.sM;
+  auto& sOut = sm_io.sOut;
   __shared__ uint32_t sQ_T[32][kQCols];
   __shared__ uint32_t sG_T[32][kQCols];
-  __shared__ float sOut[(kTiles == 4) ? 2 : 1][16][33];
   __shared__ float sPartRdot[kWarps][16];
   __shared__ float2 sQStats[kPreloadQG ? kMaxW : 16];
   __shared__ int sTok[kMaxW];
@@ -730,6 +855,7 @@ nc_attn_b1_tf32_keyowner_kernel(
 
   float dk_acc[4][4] = {};
   float dv_acc[4][4] = {};
+  float dq_sum = 0.0f;
 
   for (int q_base = 0; q_base < L; q_base += 16) {
     if constexpr (!kPreloadQG) {
@@ -898,6 +1024,7 @@ nc_attn_b1_tf32_keyowner_kernel(
     if constexpr (kTiles == 1) {
       uint32_t fragDS[4][4];
       e113_mma::load_frag_a_16x32(sM, 0, group, t, fragDS);
+      __syncthreads();
       #pragma unroll
       for (int sub = 0; sub < 2; ++sub) {
         const int nt = warp * 2 + sub;
@@ -935,6 +1062,7 @@ nc_attn_b1_tf32_keyowner_kernel(
           }
         }
       }
+      __syncthreads();
       const int d_out = nt * 8 + t * 2;
       sOut[0][group][d_out + 0]     = dq0;
       sOut[0][group][d_out + 1]     = dq1;
@@ -960,6 +1088,7 @@ nc_attn_b1_tf32_keyowner_kernel(
           }
         }
       }
+      __syncthreads();
       const int d_out = nt * 8 + t * 2;
       sOut[half_k][group][d_out + 0]     = dq0;
       sOut[half_k][group][d_out + 1]     = dq1;
@@ -976,6 +1105,7 @@ nc_attn_b1_tf32_keyowner_kernel(
           if (L > 64) v = __fadd_rn(v, sOut[1][r][lane]);
         }
         dqkv[static_cast<int64_t>(sTok[qi]) * 768 + h * 32 + lane] = v;
+        if (db_qkv_out != nullptr) dq_sum = __fadd_rn(dq_sum, v);
       }
     }
     if (q_base + 16 < L) {
@@ -985,6 +1115,8 @@ nc_attn_b1_tf32_keyowner_kernel(
   __syncthreads();
 
   float (*sKVOut)[33] = reinterpret_cast<float (*)[33]>(sKT);
+  float dk_sum = 0.0f;
+  float dv_sum = 0.0f;
   if (key_base < L) {
     #pragma unroll
     for (int nt = 0; nt < 4; ++nt) {
@@ -998,7 +1130,9 @@ nc_attn_b1_tf32_keyowner_kernel(
     for (int r = 0; r < 16; ++r) {
       const int kj = key_base + r;
       if (kj < L) {
-        dqkv[static_cast<int64_t>(sTok[kj]) * 768 + 256 + h * 32 + lane] = sKVOut[kj][lane];
+        const float vk = sKVOut[kj][lane];
+        dqkv[static_cast<int64_t>(sTok[kj]) * 768 + 256 + h * 32 + lane] = vk;
+        if (db_qkv_out != nullptr) dk_sum = __fadd_rn(dk_sum, vk);
       }
     }
     __syncwarp(e113_mma::kFullWarpMask);
@@ -1014,8 +1148,25 @@ nc_attn_b1_tf32_keyowner_kernel(
     for (int r = 0; r < 16; ++r) {
       const int kj = key_base + r;
       if (kj < L) {
-        dqkv[static_cast<int64_t>(sTok[kj]) * 768 + 512 + h * 32 + lane] = sKVOut[kj][lane];
+        const float vv = sKVOut[kj][lane];
+        dqkv[static_cast<int64_t>(sTok[kj]) * 768 + 512 + h * 32 + lane] = vv;
+        if (db_qkv_out != nullptr) dv_sum = __fadd_rn(dv_sum, vv);
       }
+    }
+  }
+  if (db_qkv_out != nullptr) {
+    __syncthreads();
+    sKVOut[warp][lane] = dq_sum;
+    sKVOut[kWarps + warp][lane] = dk_sum;
+    sKVOut[2 * kWarps + warp][lane] = dv_sum;
+    __syncthreads();
+    for (int part = warp; part < 3; part += kWarps) {
+      float acc = 0.0f;
+      #pragma unroll
+      for (int w = 0; w < kWarps; ++w) {
+        acc = __fadd_rn(acc, sKVOut[part * kWarps + w][lane]);
+      }
+      atomicAdd(&db_qkv_out[part * 256 + h * 32 + lane], acc);
     }
   }
 }
@@ -1033,7 +1184,8 @@ __global__ void __launch_bounds__(128, 4) nc_attn_b1_tf32_stream_pass1_kernel(
     float* __restrict__ rdot_buf,
     int n_nodes,
     int start_ord,
-    int max_len) {
+    int max_len,
+    float* __restrict__ db_qkv_out = nullptr) {
   alignas(16) __shared__ uint32_t sK[32][36];
   alignas(16) __shared__ uint32_t sV_or_KT[32][36];
   alignas(16) __shared__ uint32_t sStage[4][16][36];
@@ -1225,6 +1377,7 @@ __global__ void __launch_bounds__(128, 4) nc_attn_b1_tf32_stream_pass1_kernel(
     __syncthreads();
   }
 
+  float dq_sum = 0.0f;
   if (q_base < L) {
     float (*sOut)[36] = reinterpret_cast<float (*)[36]>(sStage[warp]);
     #pragma unroll
@@ -1239,8 +1392,20 @@ __global__ void __launch_bounds__(128, 4) nc_attn_b1_tf32_stream_pass1_kernel(
     #pragma unroll
     for (int r = 0; r < 16; ++r) {
       if (q_base + r < L) {
-        dqkv[static_cast<int64_t>(sQTok[q_local_base + r]) * 768 + h * 32 + lane] = sOut[r][lane];
+        const float vq = sOut[r][lane];
+        dqkv[static_cast<int64_t>(sQTok[q_local_base + r]) * 768 + h * 32 + lane] = vq;
+        if (db_qkv_out != nullptr) dq_sum = __fadd_rn(dq_sum, vq);
       }
+    }
+  }
+  if (db_qkv_out != nullptr) {
+    float (*sRed)[36] = reinterpret_cast<float (*)[36]>(sK);
+    sRed[warp][lane] = dq_sum;
+    __syncthreads();
+    if (warp == 0) {
+      const float acc = __fadd_rn(__fadd_rn(sRed[0][lane], sRed[1][lane]),
+                                  __fadd_rn(sRed[2][lane], sRed[3][lane]));
+      atomicAdd(&db_qkv_out[h * 32 + lane], acc);
     }
   }
 }
@@ -1257,7 +1422,8 @@ __global__ void __launch_bounds__(64, 6) nc_attn_b1_tf32_stream_pass2_kernel(
     float* __restrict__ dqkv,
     int n_nodes,
     int start_ord,
-    int max_len) {
+    int max_len,
+    float* __restrict__ db_qkv_out = nullptr) {
   alignas(16) __shared__ uint32_t sStage[2][16][36];
   alignas(16) __shared__ uint32_t sM[16][36];
   alignas(16) __shared__ uint32_t sQ_T[32][20];
@@ -1332,6 +1498,7 @@ __global__ void __launch_bounds__(64, 6) nc_attn_b1_tf32_stream_pass2_kernel(
   const int64_t rdot_base = (static_cast<int64_t>(local_ord) * 8 + h) * max_len;
   float dk_acc[4][4] = {};
   float dv_acc[4][4] = {};
+  float dq_sum = 0.0f;
 
   for (int q_base = 0; q_base < L; q_base += 16) {
     if (tid < 16) {
@@ -1439,6 +1606,8 @@ __global__ void __launch_bounds__(64, 6) nc_attn_b1_tf32_stream_pass2_kernel(
     __syncthreads();
   }
 
+  float dk_sum = 0.0f;
+  float dv_sum = 0.0f;
   if (j_base + key_local < L) {
     float (*sOut)[36] = reinterpret_cast<float (*)[36]>(sStage[warp]);
     #pragma unroll
@@ -1451,7 +1620,9 @@ __global__ void __launch_bounds__(64, 6) nc_attn_b1_tf32_stream_pass2_kernel(
     #pragma unroll
     for (int r = 0; r < 16; ++r) {
       if (j_base + key_local + r < L) {
-        dqkv[static_cast<int64_t>(sKTok[key_local + r]) * 768 + 256 + h * 32 + lane] = sOut[r][lane];
+        const float vk = sOut[r][lane];
+        dqkv[static_cast<int64_t>(sKTok[key_local + r]) * 768 + 256 + h * 32 + lane] = vk;
+        if (db_qkv_out != nullptr) dk_sum = __fadd_rn(dk_sum, vk);
       }
     }
     __syncwarp(e113_mma::kFullWarpMask);
@@ -1465,9 +1636,19 @@ __global__ void __launch_bounds__(64, 6) nc_attn_b1_tf32_stream_pass2_kernel(
     #pragma unroll
     for (int r = 0; r < 16; ++r) {
       if (j_base + key_local + r < L) {
-        dqkv[static_cast<int64_t>(sKTok[key_local + r]) * 768 + 512 + h * 32 + lane] = sOut[r][lane];
+        const float vv = sOut[r][lane];
+        dqkv[static_cast<int64_t>(sKTok[key_local + r]) * 768 + 512 + h * 32 + lane] = vv;
+        if (db_qkv_out != nullptr) dv_sum = __fadd_rn(dv_sum, vv);
       }
     }
+  }
+  if (db_qkv_out != nullptr) {
+    float (*sRed)[36] = reinterpret_cast<float (*)[36]>(sM);
+    sRed[warp][lane] = dk_sum;
+    sRed[2 + warp][lane] = dv_sum;
+    __syncthreads();
+    const float acc = __fadd_rn(sRed[warp * 2 + 0][lane], sRed[warp * 2 + 1][lane]);
+    atomicAdd(&db_qkv_out[(warp + 1) * 256 + h * 32 + lane], acc);
   }
 }
 

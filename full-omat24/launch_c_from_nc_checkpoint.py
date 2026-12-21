@@ -135,6 +135,8 @@ def main() -> None:
                         help="'before' disables custom C kernels (04ffe2f baseline); 'kernels' enables c8cf2d6 C operators; 'unpadded' enables unpadded SM120 C operators.")
     parser.add_argument("--precision", choices=("fp32", "tf32"), default="fp32",
                         help="CUDA precision policy ('fp32' strict IEEE FP32 or 'tf32' TensorFloat-32).")
+    parser.add_argument("--megakernel2", choices=replay.MEGAKERNEL2_MODES, default="none",
+                        help="Optional Megakernel #2 strategy ('none', 'tier1', 'tier2_bf16', 'flashffn').")
     parser.add_argument("--nc-checkpoint", type=Path, required=True,
                         help="Path to the parent NC checkpoint (ema/step-*.pt or checkpoints/step-*.pt).")
     parser.add_argument("--output", type=Path, required=True,
@@ -157,6 +159,8 @@ def main() -> None:
     parser.add_argument("--check-only", action="store_true",
                         help="Validate parent checkpoint, layout, and C config on CPU without launching GPUs.")
     args = parser.parse_args()
+    if args.megakernel2 != "none" and (args.mode != "unpadded" or args.precision != "tf32"):
+        parser.error("--megakernel2 requires --mode unpadded --precision tf32")
 
     output = args.output.resolve()
     layout_root = args.layout.resolve()
@@ -172,6 +176,15 @@ def main() -> None:
         manifest = json.loads(args.manifest_source.read_text())
     else:
         manifest = replay.build_manifest()
+    local_inv_root = os.environ.get("E113_LOCAL_INVENTORY_ROOT", "").strip()
+    if local_inv_root:
+        manifest = {
+            **manifest,
+            "canonical_inventory_root": manifest.get(
+                "canonical_inventory_root", manifest["inventory_root"]
+            ),
+            "inventory_root": str(Path(local_inv_root).resolve(strict=True)),
+        }
 
     phase_dir = output / "c"
     target_manifest = output / "data.json"
@@ -192,6 +205,34 @@ def main() -> None:
     env, trial_env = build_c_environment(
         args.mode, source, phase_dir, layout_c, legacy_kernels=args.legacy_kernels, precision=args.precision
     )
+    if args.megakernel2 != "none":
+        env["E113_MEGAKERNEL2_MODE"] = args.megakernel2
+        hp_val = os.environ.get("TORCH_NCCL_HIGH_PRIORITY", "1")
+        if hp_val == "0":
+            env.pop("TORCH_NCCL_HIGH_PRIORITY", None)
+        else:
+            env["TORCH_NCCL_HIGH_PRIORITY"] = hp_val
+        env["E113_DDP_GRAD_VIEWS"] = "1"
+        env["NCCL_MIN_NCHANNELS"] = os.environ.get("NCCL_MIN_NCHANNELS", "8")
+        env["E113_3CTA_BM_MODE"] = os.environ.get("E113_3CTA_BM_MODE", "2")
+        bkt_list = os.environ.get("E113_DDP_BUCKET_LIST_MB", "")
+        if bkt_list and bkt_list != "default":
+            env["E113_DDP_BUCKET_LIST_MB"] = bkt_list
+        for opt_k in (
+            "E113_DDP_BUCKET_MB",
+            "E113_DDP_NCCL_AVG",
+            "E113_DDP_NO_COMM_HOOK",
+            "E113_DISABLE_FAST_COUNTS",
+            "E113_DISABLE_STEP_PREFETCH",
+            "E113_3CTA_BM_MODE",
+            "E113_W256_BM_MODE",
+            "NCCL_MAX_NCHANNELS",
+            "NCCL_ALGO",
+            "NCCL_PROTO",
+        ):
+            if opt_k in os.environ:
+                env[opt_k] = os.environ[opt_k]
+        trial_env["E113_MEGAKERNEL2_MODE"] = args.megakernel2
     if args.peak_window:
         env["FIELDSENSE_E113_PEAK_WINDOW"] = args.peak_window
     if args.rank_compute_telemetry:
@@ -204,6 +245,7 @@ def main() -> None:
         "schema": "e113-c-from-nc-checkpoint-v1",
         "mode": args.mode,
         "precision": args.precision,
+        "megakernel2": args.megakernel2,
         "legacy_kernels": bool(args.legacy_kernels),
         "output": str(output),
         "layout_c": str(layout_c),
