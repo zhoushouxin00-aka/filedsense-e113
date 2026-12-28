@@ -5,3 +5,11 @@ __pycache__/
 /.venv/
 /build/
 *.egg-info/
+
+# Compiled SM120 / CUDA extensions
+*.so
+*.cubin
+*.o
+*.a
+kernels/*/build/
+kernels/*/.lib_*.tmp

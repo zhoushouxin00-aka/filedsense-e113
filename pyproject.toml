@@ -23,8 +23,11 @@ cpu = ["torch==2.8.0"]
 cu128 = ["torch==2.8.0"]
 
 [tool.setuptools.packages.find]
-where = ["source/src", "source/orb-models"]
-include = ["orb_models*", "orbv3_repro*"]
+where = [".", "source/src", "source/orb-models"]
+include = ["orb_models*", "orbv3_repro*", "e113_sm120*", "mixprec*", "kernels*"]
+
+[tool.setuptools.package-data]
+kernels = ["*/*.cu", "*/*.cuh", "*/*.cpp"]
 
 [tool.uv]
 environments = ["sys_platform == 'linux' and platform_machine == 'x86_64'"]

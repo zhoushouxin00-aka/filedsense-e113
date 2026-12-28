@@ -37,3 +37,7 @@ uv run --locked --extra cpu python scripts/train.py c --demo \
 ## 历史性能
 
 原始八卡严格 FP32 采集记录为 NC **998.26 ms/step**、C **1,633.93 ms/step**。重测这些数字需要 OMat24 数据、八张 NVIDIA GPU、Nsight Systems 以及历史 C 初始化权重等输入。[历史复跑说明](docs/reproduce.md) · [原始采集记录](evidence/historical-baseline.json)
+
+## SM120 混合精度与高精度 FP32 推理加速
+
+面向 NVIDIA Blackwell（`sm_120` / Compute Capability `12.0`）的可选零侵入加速模块位于 `e113_sm120/`、`mixprec/` 与 `kernels/`，不修改任何冻结模型源码。在 GPU 环境中使用 `uv sync --locked --extra cu128` 安装依赖并运行 `uv run --locked --extra cu128 python -m e113_sm120 build --jobs 8` 一键编译后，可在 `scripts/train.py` 中附加 `--mixprec {nc-bf16,nc-bf16-all,c-tf32,c-sm120,c-sm120-cudagraph}` 开启训练加速，或在禁用 TF32 且 `model.eval().requires_grad_(False)` 后通过 `e113_sm120.enable_fp32_inference(model)` 开启高精度 FP32 等价推理加速（3×FP16 22-bit 尾数分解 + FP32 累加，E/F/S 最大绝对偏差 `< 2e-6`）。详见 [SM120 加速使用说明与实测效果](docs/SM120_ACCELERATION.md)。

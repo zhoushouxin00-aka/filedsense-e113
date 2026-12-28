@@ -106,10 +106,28 @@ def main():
     parser.add_argument("--gpus", type=positive_int, default=1)
     parser.add_argument("--batch-size", type=positive_int, help="per-device microbatch size")
     parser.add_argument("--steps", type=positive_int, help="stop after this many optimizer updates")
+    parser.add_argument(
+        "--mixprec",
+        choices=("c-sm120", "c-sm120-cudagraph", "c-tf32", "nc-bf16", "nc-bf16-all"),
+        default=None,
+        help="opt-in SM120 / mixed-precision acceleration preset (omitting runs stock strict FP32)",
+    )
+    parser.add_argument(
+        "--any-shape",
+        action="store_true",
+        help="enable multi-scale width/head/layer compatibility when used with --mixprec",
+    )
     args = parser.parse_args()
 
     if bool(args.c_parent) != (args.phase == "c"):
         parser.error("--c-parent is required for C and applies only to C")
+    if args.any_shape and args.mixprec is None:
+        parser.error("--any-shape requires --mixprec")
+    if args.mixprec is not None:
+        if args.phase == "c" and not args.mixprec.startswith("c-"):
+            parser.error(f"--mixprec {args.mixprec!r} is for NC phase, not C phase")
+        if args.phase == "nc" and not args.mixprec.startswith("nc-"):
+            parser.error(f"--mixprec {args.mixprec!r} is for C phase, not NC phase")
     if args.validation_db and not args.train_db:
         parser.error("--validation-db requires --train-db")
     if args.gpus > 1 and (args.device == "cpu" or args.demo):
@@ -131,13 +149,22 @@ def main():
             command += [
                 "torch.distributed.run", "--standalone", f"--nproc-per-node={args.gpus}", "-m",
             ]
-        command += ["orbv3_repro.cli", "--config", str(config)]
+        if args.mixprec is not None:
+            command += ["e113_sm120.train_entry", "--preset", args.mixprec]
+            if args.any_shape:
+                command += ["--any-shape"]
+            command += ["--", "--config", str(config)]
+        else:
+            command += ["orbv3_repro.cli", "--config", str(config)]
         steps = args.steps or (1 if args.demo else None)
         if steps is not None:
             command += ["--stop-after-steps", str(steps)]
 
         env = os.environ.copy()
-        env["NVIDIA_TF32_OVERRIDE"] = "0"
+        if args.mixprec is None:
+            env["NVIDIA_TF32_OVERRIDE"] = "0"
+        else:
+            env.pop("NVIDIA_TF32_OVERRIDE", None)
         if args.demo:
             env.setdefault("OMP_NUM_THREADS", "2")
         return subprocess.call(command, env=env)
