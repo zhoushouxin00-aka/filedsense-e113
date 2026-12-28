@@ -1,0 +1,93 @@
+{
+  "schema": "e113-unpadded-lineage-calibration-v1",
+  "lineage": {
+    "base_strategy": "UnpaddedNCPlanner (additive unpadded (N, E, Q_tile32, Q_csr) + singleton LPT + vectorized 2-opt min-max swaps + anti-monotone rank offset assignment)",
+    "derived_c_strategy": "UnpaddedCPlanner(UnpaddedNCPlanner) (inherits NC pack_wave solver + F+B1+B2 CSR double-backward weights + activation memory guard + 2-wave W1+W2 anti-monotone complementary pairing + joint 2-wave cumulative-makespan fine swaps)"
+  },
+  "source_pilots": {
+    "nc_run": "<experiments>/fieldsense/e113-unpadded-20261214/pilot-nc-v3-t16",
+    "c_run": "<experiments>/fieldsense/e113-unpadded-20261214/pilot-c-v3-t17",
+    "layout": "<experiments>/fieldsense/e113-full-t16-t17-20261208/layouts-formal-orb-t16-guarded-c",
+    "steady_window": [
+      41,
+      160
+    ]
+  },
+  "nc": {
+    "beta_0_ms": 39.614670140559596,
+    "beta_atoms_ms": 0.015275957035210494,
+    "beta_edges_ms": 0.003284337190382459,
+    "beta_q_tile_ms": 7.990976821759877e-06,
+    "beta_q_csr_ms": 0.0,
+    "rank_offsets_ms": [
+      6.694339898965639,
+      3.455831787552853,
+      0.0,
+      0.5526044313199181,
+      7.725850406342747,
+      1.5771506820839596,
+      4.553740466188188,
+      4.561224708666748
+    ],
+    "fit_metrics": {
+      "samples_total": 960,
+      "samples_inliers": 958,
+      "r2_inliers": 0.9480297130765839,
+      "rmse_all_ms": 4.751269281374612,
+      "rmse_inliers_ms": 4.688620300511802,
+      "mae_inliers_ms": 3.7834734573110946,
+      "mean_target_ms": 486.3124987030643,
+      "mean_feature_contributions_ms": {
+        "beta_0_ms": 39.614670140559596,
+        "atoms_ms": 36.585071978532824,
+        "edges_ms": 310.1176150529441,
+        "q_tile_ms": 96.35581009733228,
+        "q_csr_ms": 0.0
+      }
+    },
+    "fb1_over_fwd_scale": 2.6756261137685935,
+    "max_atoms_per_rank": 1000000,
+    "swap_rounds": 32,
+    "pilot_t16_fwd_spread_p50_ms": 6.6751708984375,
+    "pilot_t16_fwd_spread_mean_ms": 6.785855484008789
+  },
+  "c": {
+    "beta_0_ms": 20.863283176547938,
+    "beta_atoms_ms": 0.07719861364476137,
+    "beta_edges_ms": 0.00673519052222398,
+    "beta_q_tile_ms": 1.3026698513973619e-05,
+    "beta_q_csr_ms": 1.178253714016625e-05,
+    "rank_offsets_ms": [
+      6.124880650267761,
+      2.851411495937504,
+      3.9970865563109133,
+      2.4927440710928623,
+      3.519747148284048,
+      4.3020191899446765,
+      3.311438602644714,
+      0.0
+    ],
+    "fit_metrics": {
+      "samples_total": 960,
+      "samples_inliers": 952,
+      "r2_inliers": 0.9860226815487223,
+      "rmse_all_ms": 3.159650047943186,
+      "rmse_inliers_ms": 2.8600968108359734,
+      "mae_inliers_ms": 2.2631201914356,
+      "mean_target_ms": 293.930070973244,
+      "mean_feature_contributions_ms": {
+        "beta_0_ms": 20.863283176547938,
+        "atoms_ms": 45.73588076254299,
+        "edges_ms": 157.83587889129754,
+        "q_tile_ms": 39.13498616567743,
+        "q_csr_ms": 27.038081309136764
+      }
+    },
+    "max_atoms_per_rank": 1000000,
+    "wave_activation_limit_bytes": 51539607552,
+    "swap_rounds": 32,
+    "joint_swap_rounds": 28,
+    "pilot_t17_wave1_nosync_spread_p50_ms": 20.7132568359375,
+    "pilot_t17_wave1_nosync_spread_mean_ms": 22.23419125874837
+  }
+}

@@ -1,0 +1,1 @@
+gate-accum+neighborhood+rms2-prune-large+ragged32+manual-deep+reverse-norm-rows+silu-adjoint+qkv-unbind+geometry-cat+c-input-adjoint+rms-outer-columns+softmax-double-c+reverse-affine-small-c+dense-w32-four-warps-c

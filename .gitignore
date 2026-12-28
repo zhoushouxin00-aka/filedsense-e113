@@ -6,10 +6,24 @@ __pycache__/
 /build/
 *.egg-info/
 
-# Compiled SM120 / CUDA extensions
+# Compiled CUDA / SM120 extensions & build artifacts
 *.so
 *.cubin
 *.o
 *.a
 kernels/*/build/
 kernels/*/.lib_*.tmp
+
+# Profiling traces, checkpoints, and Pure-TF32 / replay workspaces
+*.nsys-rep
+*.sqlite
+*.sqlite-*
+*.pt
+*.pth
+*.log
+/other-optimization/build-*/
+/other-optimization/captures/
+/long-balance/runs/
+/matrix20261202/runs/
+/matrix20261202/timing-cache/
+/matrix20261202/winner-profiles-*/
